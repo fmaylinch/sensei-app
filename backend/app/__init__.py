@@ -1,0 +1,1 @@
+"""Sensei FastAPI application package."""
