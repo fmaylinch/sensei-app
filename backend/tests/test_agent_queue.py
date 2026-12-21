@@ -38,25 +38,15 @@ def test_agent_endpoints_open_when_token_unset(client):
     assert body["queue_count"] == 0
 
 
-def test_agent_endpoints_require_token_when_set(client, monkeypatch):
-    monkeypatch.setenv("SENSEI_API_TOKEN", "secret-token")
+def test_agent_endpoints_require_credentials_when_auth_enabled(client, monkeypatch):
+    monkeypatch.setenv("NEON_AUTH_JWKS_URL", "https://example.test/jwks.json")
     get_settings.cache_clear()
 
     denied = client.get("/api/agent/context")
     assert denied.status_code == 401
 
-    bearer = client.get("/api/agent/context", headers={"Authorization": "Bearer secret-token"})
-    assert bearer.status_code == 200
-
-    header = client.get("/api/practice/queue", headers={"X-API-Key": "secret-token"})
-    assert header.status_code == 200
-
-    wrong = client.post(
-        "/api/practice/queue",
-        json={"items": [SAMPLE_ITEM]},
-        headers={"Authorization": "Bearer nope"},
-    )
-    assert wrong.status_code == 401
+    missing_queue = client.get("/api/practice/queue")
+    assert missing_queue.status_code == 401
 
     get_settings.cache_clear()
 

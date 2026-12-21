@@ -5,6 +5,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
 
+LEGACY_USER_ID = "legacy"
+LOCAL_USER_ID = "local"
+
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -12,9 +15,10 @@ def utcnow() -> datetime:
 
 class Word(Base):
     __tablename__ = "words"
-    __table_args__ = (UniqueConstraint("surface", name="uq_words_surface"),)
+    __table_args__ = (UniqueConstraint("user_id", "surface", name="uq_words_user_surface"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True, default=LOCAL_USER_ID)
     surface: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
     reading: Mapped[str] = mapped_column(String(120), nullable=False, default="")
     meaning: Mapped[str] = mapped_column(String(400), nullable=False, default="")
@@ -29,9 +33,10 @@ class Word(Base):
 
 class GrammarPoint(Base):
     __tablename__ = "grammar_points"
-    __table_args__ = (UniqueConstraint("name", name="uq_grammar_name"),)
+    __table_args__ = (UniqueConstraint("user_id", "name", name="uq_grammar_user_name"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True, default=LOCAL_USER_ID)
     name: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
     pattern: Mapped[str] = mapped_column(String(240), nullable=False, default="")
     notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
@@ -47,8 +52,10 @@ class GrammarPoint(Base):
 
 class AppSettings(Base):
     __tablename__ = "app_settings"
+    __table_args__ = (UniqueConstraint("user_id", name="uq_app_settings_user_id"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True, default=LOCAL_USER_ID)
     furigana_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     politeness_hint_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     grammar_hint_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -68,6 +75,7 @@ class PracticeQueueItem(Base):
     __tablename__ = "practice_queue"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True, default=LOCAL_USER_ID)
     direction: Mapped[str] = mapped_column(String(32), nullable=False)
     japanese: Mapped[str] = mapped_column(Text, nullable=False)
     english: Mapped[str] = mapped_column(Text, nullable=False)
@@ -81,3 +89,17 @@ class PracticeQueueItem(Base):
     notes: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class UserApiToken(Base):
+    __tablename__ = "user_api_tokens"
+    __table_args__ = (UniqueConstraint("token_hash", name="uq_user_api_tokens_hash"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    token_prefix: Mapped[str] = mapped_column(String(24), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

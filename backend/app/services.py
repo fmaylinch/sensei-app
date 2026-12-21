@@ -6,7 +6,16 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.llm import LLMError, LangChainLLMClient, get_llm_client
-from app.models import AppSettings, GrammarPoint, PracticeQueueItem, Word, utcnow
+from app.models import (
+    LEGACY_USER_ID,
+    LOCAL_USER_ID,
+    AppSettings,
+    GrammarPoint,
+    PracticeQueueItem,
+    UserApiToken,
+    Word,
+    utcnow,
+)
 from app.schemas import (
     QUEUE_BATCH_SCHEMA,
     QUEUE_EXAMPLE_PAYLOAD,
@@ -33,20 +42,47 @@ from app.selection import (
 from app.textutil import clamp_new_word_range, parse_word_list
 from app.config import get_settings
 from app import llm as llm_module
+from app.auth import generate_api_token, hash_api_token, token_display_prefix
 
 
-def get_or_create_settings(db: Session) -> AppSettings:
-    row = db.get(AppSettings, 1)
+def claim_legacy_data(db: Session, user_id: str) -> None:
+    if user_id in {LEGACY_USER_ID, LOCAL_USER_ID}:
+        return
+    owns_words = db.scalar(select(Word.id).where(Word.user_id == user_id).limit(1))
+    owns_grammar = db.scalar(select(GrammarPoint.id).where(GrammarPoint.user_id == user_id).limit(1))
+    owns_queue = db.scalar(
+        select(PracticeQueueItem.id).where(PracticeQueueItem.user_id == user_id).limit(1)
+    )
+    owns_settings = db.scalar(select(AppSettings.id).where(AppSettings.user_id == user_id).limit(1))
+    if owns_words or owns_grammar or owns_queue or owns_settings:
+        return
+
+    legacy_exists = any(
+        db.scalar(select(model.id).where(model.user_id == LEGACY_USER_ID).limit(1))
+        for model in (Word, GrammarPoint, PracticeQueueItem, AppSettings)
+    )
+    if not legacy_exists:
+        return
+
+    for model in (Word, GrammarPoint, PracticeQueueItem, AppSettings):
+        rows = list(db.scalars(select(model).where(model.user_id == LEGACY_USER_ID)))
+        for row in rows:
+            row.user_id = user_id
+    db.commit()
+
+
+def get_or_create_settings(db: Session, user_id: str) -> AppSettings:
+    row = db.scalar(select(AppSettings).where(AppSettings.user_id == user_id))
     if row is None:
-        row = AppSettings(id=1)
+        row = AppSettings(user_id=user_id)
         db.add(row)
         db.commit()
         db.refresh(row)
     return row
 
 
-def settings_payload(db: Session) -> dict:
-    row = get_or_create_settings(db)
+def settings_payload(db: Session, user_id: str) -> dict:
+    row = get_or_create_settings(db, user_id)
     env_model = get_settings().llm_model
     override = row.llm_model_override
     return {
@@ -62,13 +98,13 @@ def settings_payload(db: Session) -> dict:
         "effective_llm_model": override or env_model,
         "database": get_settings().database_kind,
         "generation_mode": row.generation_mode or "auto",
-        "queue_count": unconsumed_queue_count(db),
+        "queue_count": unconsumed_queue_count(db, user_id),
         "llm_configured": llm_is_configured(),
     }
 
 
-def update_settings(db: Session, payload: SettingsUpdate) -> dict:
-    row = get_or_create_settings(db)
+def update_settings(db: Session, user_id: str, payload: SettingsUpdate) -> dict:
+    row = get_or_create_settings(db, user_id)
     data = payload.model_dump(exclude_unset=True)
     for key, value in data.items():
         setattr(row, key, value)
@@ -78,11 +114,11 @@ def update_settings(db: Session, payload: SettingsUpdate) -> dict:
     row.updated_at = utcnow()
     db.commit()
     db.refresh(row)
-    return settings_payload(db)
+    return settings_payload(db, user_id)
 
 
-def list_words(db: Session, query: str | None = None) -> list[Word]:
-    stmt = select(Word).order_by(Word.created_at.desc(), Word.id.desc())
+def list_words(db: Session, user_id: str, query: str | None = None) -> list[Word]:
+    stmt = select(Word).where(Word.user_id == user_id).order_by(Word.created_at.desc(), Word.id.desc())
     if query:
         like = f"%{query.strip()}%"
         stmt = stmt.where(
@@ -96,18 +132,26 @@ def list_words(db: Session, query: str | None = None) -> list[Word]:
     return list(db.scalars(stmt))
 
 
-def _existing_surfaces(db: Session) -> set[str]:
-    return set(db.scalars(select(Word.surface)))
+def _existing_surfaces(db: Session, user_id: str) -> set[str]:
+    return set(db.scalars(select(Word.surface).where(Word.user_id == user_id)))
 
 
-def add_complete_word(db: Session, payload: WordCreate) -> Word:
+def _owned_word(db: Session, user_id: str, word_id: int) -> Word:
+    word = db.scalar(select(Word).where(Word.id == word_id, Word.user_id == user_id))
+    if word is None:
+        raise HTTPException(status_code=404, detail="Word not found")
+    return word
+
+
+def add_complete_word(db: Session, user_id: str, payload: WordCreate) -> Word:
     surface = (payload.surface or "").strip()
     if not surface:
         raise HTTPException(status_code=400, detail="surface is required")
-    existing = db.scalar(select(Word).where(Word.surface == surface))
+    existing = db.scalar(select(Word).where(Word.user_id == user_id, Word.surface == surface))
     if existing:
         return existing
     word = Word(
+        user_id=user_id,
         surface=surface,
         reading=(payload.reading or "").strip(),
         meaning=(payload.meaning or "").strip(),
@@ -119,18 +163,18 @@ def add_complete_word(db: Session, payload: WordCreate) -> Word:
     return word
 
 
-def import_words(db: Session, text: str) -> tuple[list[Word], list[str]]:
+def import_words(db: Session, user_id: str, text: str) -> tuple[list[Word], list[str]]:
     parsed = parse_word_list(text)
     if not parsed:
         raise HTTPException(status_code=400, detail="Paste at least one Japanese word")
 
-    existing = _existing_surfaces(db)
+    existing = _existing_surfaces(db, user_id)
     skipped = [item for item in parsed if item in existing]
     pending = [item for item in parsed if item not in existing]
     if not pending:
         return [], skipped or parsed
 
-    settings = get_or_create_settings(db)
+    settings = get_or_create_settings(db, user_id)
     client = get_llm_client(settings.llm_model_override or get_settings().llm_model)
     try:
         enriched = client.enrich_words(pending)
@@ -145,6 +189,7 @@ def import_words(db: Session, text: str) -> tuple[list[Word], list[str]]:
             skipped.append(item.input)
             continue
         word = Word(
+            user_id=user_id,
             surface=surface,
             reading=item.reading,
             meaning=item.meaning,
@@ -159,9 +204,9 @@ def import_words(db: Session, text: str) -> tuple[list[Word], list[str]]:
     return added, skipped
 
 
-def create_words(db: Session, payload: WordCreate) -> dict:
+def create_words(db: Session, user_id: str, payload: WordCreate) -> dict:
     if payload.text:
-        added, skipped = import_words(db, payload.text)
+        added, skipped = import_words(db, user_id, payload.text)
         if added:
             message = f"Added {len(added)} word{'s' if len(added) != 1 else ''} with auto-filled reading and meaning."
         else:
@@ -169,7 +214,7 @@ def create_words(db: Session, payload: WordCreate) -> dict:
         return {"added": added, "skipped": skipped, "message": message}
 
     if payload.surface and payload.reading and payload.meaning:
-        word = add_complete_word(db, payload)
+        word = add_complete_word(db, user_id, payload)
         return {
             "added": [word],
             "skipped": [],
@@ -177,7 +222,7 @@ def create_words(db: Session, payload: WordCreate) -> dict:
         }
 
     if payload.surface:
-        added, skipped = import_words(db, payload.surface)
+        added, skipped = import_words(db, user_id, payload.surface)
         message = (
             f"Added {len(added)} word{'s' if len(added) != 1 else ''} with auto-filled reading and meaning."
             if added
@@ -188,14 +233,14 @@ def create_words(db: Session, payload: WordCreate) -> dict:
     raise HTTPException(status_code=400, detail="Provide text or a word surface")
 
 
-def update_word(db: Session, word_id: int, payload: WordUpdate) -> Word:
-    word = db.get(Word, word_id)
-    if word is None:
-        raise HTTPException(status_code=404, detail="Word not found")
+def update_word(db: Session, user_id: str, word_id: int, payload: WordUpdate) -> Word:
+    word = _owned_word(db, user_id, word_id)
     data = payload.model_dump(exclude_unset=True)
     if "surface" in data and data["surface"]:
         surface = data["surface"].strip()
-        clash = db.scalar(select(Word).where(Word.surface == surface, Word.id != word_id))
+        clash = db.scalar(
+            select(Word).where(Word.user_id == user_id, Word.surface == surface, Word.id != word_id)
+        )
         if clash:
             raise HTTPException(status_code=409, detail="Another word already uses that surface")
         word.surface = surface
@@ -208,26 +253,42 @@ def update_word(db: Session, word_id: int, payload: WordUpdate) -> Word:
     return word
 
 
-def delete_word(db: Session, word_id: int) -> None:
-    word = db.get(Word, word_id)
-    if word is None:
-        raise HTTPException(status_code=404, detail="Word not found")
+def delete_word(db: Session, user_id: str, word_id: int) -> None:
+    word = _owned_word(db, user_id, word_id)
     db.delete(word)
     db.commit()
 
 
-def list_grammar(db: Session) -> list[GrammarPoint]:
-    return list(db.scalars(select(GrammarPoint).order_by(GrammarPoint.created_at.desc(), GrammarPoint.id.desc())))
+def list_grammar(db: Session, user_id: str) -> list[GrammarPoint]:
+    return list(
+        db.scalars(
+            select(GrammarPoint)
+            .where(GrammarPoint.user_id == user_id)
+            .order_by(GrammarPoint.created_at.desc(), GrammarPoint.id.desc())
+        )
+    )
 
 
-def create_grammar(db: Session, payload: GrammarCreate) -> GrammarPoint:
+def _owned_grammar(db: Session, user_id: str, grammar_id: int) -> GrammarPoint:
+    point = db.scalar(
+        select(GrammarPoint).where(GrammarPoint.id == grammar_id, GrammarPoint.user_id == user_id)
+    )
+    if point is None:
+        raise HTTPException(status_code=404, detail="Grammar point not found")
+    return point
+
+
+def create_grammar(db: Session, user_id: str, payload: GrammarCreate) -> GrammarPoint:
     name = payload.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Grammar name is required")
-    existing = db.scalar(select(GrammarPoint).where(GrammarPoint.name == name))
+    existing = db.scalar(
+        select(GrammarPoint).where(GrammarPoint.user_id == user_id, GrammarPoint.name == name)
+    )
     if existing:
         raise HTTPException(status_code=409, detail="That grammar point is already in your list")
     point = GrammarPoint(
+        user_id=user_id,
         name=name,
         pattern=payload.pattern.strip(),
         notes=payload.notes.strip(),
@@ -240,15 +301,17 @@ def create_grammar(db: Session, payload: GrammarCreate) -> GrammarPoint:
     return point
 
 
-def update_grammar(db: Session, grammar_id: int, payload: GrammarUpdate) -> GrammarPoint:
-    point = db.get(GrammarPoint, grammar_id)
-    if point is None:
-        raise HTTPException(status_code=404, detail="Grammar point not found")
+def update_grammar(db: Session, user_id: str, grammar_id: int, payload: GrammarUpdate) -> GrammarPoint:
+    point = _owned_grammar(db, user_id, grammar_id)
     data = payload.model_dump(exclude_unset=True)
     if "name" in data and data["name"]:
         name = data["name"].strip()
         clash = db.scalar(
-            select(GrammarPoint).where(GrammarPoint.name == name, GrammarPoint.id != grammar_id)
+            select(GrammarPoint).where(
+                GrammarPoint.user_id == user_id,
+                GrammarPoint.name == name,
+                GrammarPoint.id != grammar_id,
+            )
         )
         if clash:
             raise HTTPException(status_code=409, detail="Another grammar point already uses that name")
@@ -264,28 +327,28 @@ def update_grammar(db: Session, grammar_id: int, payload: GrammarUpdate) -> Gram
     return point
 
 
-def delete_grammar(db: Session, grammar_id: int) -> None:
-    point = db.get(GrammarPoint, grammar_id)
-    if point is None:
-        raise HTTPException(status_code=404, detail="Grammar point not found")
+def delete_grammar(db: Session, user_id: str, grammar_id: int) -> None:
+    point = _owned_grammar(db, user_id, grammar_id)
     db.delete(point)
     db.commit()
 
 
-def seed_samples(db: Session) -> dict:
-    existing_words = _existing_surfaces(db)
-    existing_grammar = set(db.scalars(select(GrammarPoint.name)))
+def seed_samples(db: Session, user_id: str) -> dict:
+    existing_words = _existing_surfaces(db, user_id)
+    existing_grammar = set(
+        db.scalars(select(GrammarPoint.name).where(GrammarPoint.user_id == user_id))
+    )
     words_added = 0
     grammar_added = 0
     for item in SAMPLE_WORDS:
         if item["surface"] in existing_words:
             continue
-        db.add(Word(**item))
+        db.add(Word(user_id=user_id, **item))
         words_added += 1
     for item in SAMPLE_GRAMMAR:
         if item["name"] in existing_grammar:
             continue
-        db.add(GrammarPoint(**item))
+        db.add(GrammarPoint(user_id=user_id, **item))
         grammar_added += 1
     db.commit()
     if words_added == 0 and grammar_added == 0:
@@ -304,11 +367,11 @@ def _word_dict(word: Word) -> dict[str, str]:
     }
 
 
-def _mark_practiced_words(db: Session, surfaces: set[str]) -> None:
+def _mark_practiced_words(db: Session, user_id: str, surfaces: set[str]) -> None:
     if not surfaces:
         return
     now = datetime.now(timezone.utc)
-    words = list(db.scalars(select(Word).where(Word.surface.in_(surfaces))))
+    words = list(db.scalars(select(Word).where(Word.user_id == user_id, Word.surface.in_(surfaces))))
     for word in words:
         word.practice_count += 1
         word.last_practiced_at = now
@@ -337,17 +400,27 @@ def llm_is_configured() -> bool:
     return any(os.getenv(key) for key in keys)
 
 
-def unconsumed_queue_count(db: Session) -> int:
+def unconsumed_queue_count(db: Session, user_id: str) -> int:
     return len(
-        list(db.scalars(select(PracticeQueueItem.id).where(PracticeQueueItem.consumed_at.is_(None))))
+        list(
+            db.scalars(
+                select(PracticeQueueItem.id).where(
+                    PracticeQueueItem.user_id == user_id,
+                    PracticeQueueItem.consumed_at.is_(None),
+                )
+            )
+        )
     )
 
 
-def list_unconsumed_queue(db: Session) -> list[PracticeQueueItem]:
+def list_unconsumed_queue(db: Session, user_id: str) -> list[PracticeQueueItem]:
     return list(
         db.scalars(
             select(PracticeQueueItem)
-            .where(PracticeQueueItem.consumed_at.is_(None))
+            .where(
+                PracticeQueueItem.user_id == user_id,
+                PracticeQueueItem.consumed_at.is_(None),
+            )
             .order_by(PracticeQueueItem.created_at.asc(), PracticeQueueItem.id.asc())
         )
     )
@@ -359,11 +432,12 @@ def _normalize_tokens(item: QueueItemIn) -> list[dict]:
     return [SentenceToken(surface=item.japanese).model_dump()]
 
 
-def enqueue_practice_items(db: Session, items: list[QueueItemIn]) -> dict:
+def enqueue_practice_items(db: Session, user_id: str, items: list[QueueItemIn]) -> dict:
     added = 0
     for item in items:
         db.add(
             PracticeQueueItem(
+                user_id=user_id,
                 direction=item.direction,
                 japanese=item.japanese,
                 english=item.english,
@@ -379,11 +453,11 @@ def enqueue_practice_items(db: Session, items: list[QueueItemIn]) -> dict:
         )
         added += 1
     db.commit()
-    return {"added": added, "queue_count": unconsumed_queue_count(db)}
+    return {"added": added, "queue_count": unconsumed_queue_count(db, user_id)}
 
 
-def clear_unconsumed_queue(db: Session) -> dict:
-    items = list_unconsumed_queue(db)
+def clear_unconsumed_queue(db: Session, user_id: str) -> dict:
+    items = list_unconsumed_queue(db, user_id)
     for item in items:
         db.delete(item)
     db.commit()
@@ -413,12 +487,18 @@ def _queue_new_words_to_tokens(raw_words: list[dict], known_surfaces: set[str]) 
     return tokens
 
 
-def _mark_practiced_ids_and_terms(db: Session, word_ids: list[int], terms: list[str]) -> list[str]:
+def _mark_practiced_ids_and_terms(
+    db: Session, user_id: str, word_ids: list[int], terms: list[str]
+) -> list[str]:
     words: list[Word] = []
     if word_ids:
-        words.extend(list(db.scalars(select(Word).where(Word.id.in_(word_ids)))))
+        words.extend(
+            list(db.scalars(select(Word).where(Word.user_id == user_id, Word.id.in_(word_ids))))
+        )
     if terms:
-        words.extend(list(db.scalars(select(Word).where(Word.surface.in_(terms)))))
+        words.extend(
+            list(db.scalars(select(Word).where(Word.user_id == user_id, Word.surface.in_(terms))))
+        )
     unique: dict[int, Word] = {word.id: word for word in words}
     now = datetime.now(timezone.utc)
     for word in unique.values():
@@ -427,19 +507,25 @@ def _mark_practiced_ids_and_terms(db: Session, word_ids: list[int], terms: list[
     return [word.surface for word in unique.values()]
 
 
-def serve_queued_card(db: Session, item: PracticeQueueItem) -> PracticeCard:
-    words = list(db.scalars(select(Word)))
+def serve_queued_card(db: Session, user_id: str, item: PracticeQueueItem) -> PracticeCard:
+    words = list(db.scalars(select(Word).where(Word.user_id == user_id)))
     known_surfaces = {word.surface for word in words}
-    practiced = _mark_practiced_ids_and_terms(db, item.known_word_ids or [], item.known_word_terms or [])
+    practiced = _mark_practiced_ids_and_terms(
+        db, user_id, item.known_word_ids or [], item.known_word_terms or []
+    )
 
     grammar = None
     if item.grammar_name:
-        grammar = db.scalar(select(GrammarPoint).where(GrammarPoint.name == item.grammar_name))
+        grammar = db.scalar(
+            select(GrammarPoint).where(
+                GrammarPoint.user_id == user_id, GrammarPoint.name == item.grammar_name
+            )
+        )
         if grammar is not None:
             grammar.practice_count += 1
             grammar.last_practiced_at = datetime.now(timezone.utc)
 
-    settings = get_or_create_settings(db)
+    settings = get_or_create_settings(db, user_id)
     settings.last_direction = item.direction
     item.consumed_at = datetime.now(timezone.utc)
     db.commit()
@@ -491,28 +577,30 @@ def _empty_queue_error(mode: str) -> HTTPException:
     )
 
 
-def next_practice_card(db: Session) -> PracticeCard:
-    settings = get_or_create_settings(db)
+def next_practice_card(db: Session, user_id: str) -> PracticeCard:
+    settings = get_or_create_settings(db, user_id)
     mode = settings.generation_mode or "auto"
 
     if mode in {"auto", "queue_only"}:
-        queued = list_unconsumed_queue(db)
+        queued = list_unconsumed_queue(db, user_id)
         if queued:
-            return serve_queued_card(db, queued[0])
+            return serve_queued_card(db, user_id, queued[0])
         if mode == "queue_only":
             raise _empty_queue_error(mode)
         if not llm_is_configured():
             raise _empty_queue_error(mode)
 
-    return generate_practice_card(db)
+    return generate_practice_card(db, user_id)
 
 
-def upsert_agent_words(db: Session, words: list[AgentWordIn]) -> dict:
+def upsert_agent_words(db: Session, user_id: str, words: list[AgentWordIn]) -> dict:
     added = 0
     updated = 0
     saved: list[Word] = []
     for item in words:
-        existing = db.scalar(select(Word).where(Word.surface == item.term))
+        existing = db.scalar(
+            select(Word).where(Word.user_id == user_id, Word.surface == item.term)
+        )
         if existing:
             existing.reading = item.reading
             existing.meaning = item.meaning
@@ -522,6 +610,7 @@ def upsert_agent_words(db: Session, words: list[AgentWordIn]) -> dict:
             updated += 1
         else:
             word = Word(
+                user_id=user_id,
                 surface=item.term,
                 reading=item.reading,
                 meaning=item.meaning,
@@ -536,8 +625,8 @@ def upsert_agent_words(db: Session, words: list[AgentWordIn]) -> dict:
     return {"added": added, "updated": updated, "words": saved}
 
 
-def agent_context(db: Session) -> dict:
-    words = list(db.scalars(select(Word)))
+def agent_context(db: Session, user_id: str) -> dict:
+    words = list(db.scalars(select(Word).where(Word.user_id == user_id)))
     ranked = sorted(
         words,
         key=lambda word: (
@@ -547,8 +636,8 @@ def agent_context(db: Session) -> dict:
             word.id,
         ),
     )
-    grammar = [point for point in list_grammar(db) if point.active]
-    settings = get_or_create_settings(db)
+    grammar = [point for point in list_grammar(db, user_id) if point.active]
+    settings = get_or_create_settings(db, user_id)
     return {
         "vocabulary": [
             {
@@ -570,22 +659,22 @@ def agent_context(db: Session) -> dict:
             "new_words_max": settings.new_words_max,
             "generation_mode": settings.generation_mode or "auto",
         },
-        "queue_count": unconsumed_queue_count(db),
+        "queue_count": unconsumed_queue_count(db, user_id),
         "batch_schema": QUEUE_BATCH_SCHEMA,
         "example_payload": QUEUE_EXAMPLE_PAYLOAD,
     }
 
 
-def generate_practice_card(db: Session) -> PracticeCard:
-    words = list(db.scalars(select(Word)))
+def generate_practice_card(db: Session, user_id: str) -> PracticeCard:
+    words = list(db.scalars(select(Word).where(Word.user_id == user_id)))
     if not words:
         raise HTTPException(
             status_code=400,
             detail="Add some words first, or load the sample word list.",
         )
 
-    settings = get_or_create_settings(db)
-    grammar_points = list(db.scalars(select(GrammarPoint)))
+    settings = get_or_create_settings(db, user_id)
+    grammar_points = list(db.scalars(select(GrammarPoint).where(GrammarPoint.user_id == user_id)))
     focus = pick_focus_words(words)
     grammar = pick_grammar(grammar_points)
     direction = pick_direction(settings.direction_mode, settings.last_direction)
@@ -617,7 +706,7 @@ def generate_practice_card(db: Session) -> PracticeCard:
     used &= known_surfaces
     if not used:
         used = {word.surface for word in focus}
-    _mark_practiced_words(db, used)
+    _mark_practiced_words(db, user_id, used)
 
     if grammar is not None:
         grammar.practice_count += 1
@@ -632,7 +721,6 @@ def generate_practice_card(db: Session) -> PracticeCard:
         for token in tokens
         if token.is_new and (token.dict_form or token.surface) not in known_surfaces
     ]
-    # Deduplicate new-word pills by dictionary form.
     unique_new: list[SentenceToken] = []
     seen_new: set[str] = set()
     for token in new_words:
@@ -656,3 +744,44 @@ def generate_practice_card(db: Session) -> PracticeCard:
         note=generated.note,
         focus_words=[word.surface for word in focus],
     )
+
+
+def list_api_tokens(db: Session, user_id: str) -> list[UserApiToken]:
+    return list(
+        db.scalars(
+            select(UserApiToken)
+            .where(UserApiToken.user_id == user_id, UserApiToken.revoked_at.is_(None))
+            .order_by(UserApiToken.created_at.desc(), UserApiToken.id.desc())
+        )
+    )
+
+
+def create_api_token(db: Session, user_id: str, name: str) -> tuple[UserApiToken, str]:
+    label = name.strip()
+    if not label:
+        raise HTTPException(status_code=400, detail="Token name is required")
+    raw = generate_api_token()
+    row = UserApiToken(
+        user_id=user_id,
+        name=label,
+        token_prefix=token_display_prefix(raw),
+        token_hash=hash_api_token(raw),
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row, raw
+
+
+def revoke_api_token(db: Session, user_id: str, token_id: int) -> None:
+    row = db.scalar(
+        select(UserApiToken).where(
+            UserApiToken.id == token_id,
+            UserApiToken.user_id == user_id,
+            UserApiToken.revoked_at.is_(None),
+        )
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Token not found")
+    row.revoked_at = utcnow()
+    db.commit()

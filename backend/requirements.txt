@@ -10,4 +10,6 @@ langchain>=0.3.14
 langchain-openai>=0.2.14
 langchain-core>=0.3.29
 httpx>=0.28.0
+PyJWT>=2.10.0
+cryptography>=44.0.0
 pytest>=8.3.0

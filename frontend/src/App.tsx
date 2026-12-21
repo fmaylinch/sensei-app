@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, saveApiToken } from "./api";
+import { api } from "./api";
+import { authClient, authEnabled, clearCachedToken } from "./auth";
+import { AuthScreen } from "./AuthScreen";
 import { JapaneseSentence } from "./JapaneseSentence";
 import type {
+  ApiToken,
+  ApiTokenCreated,
   DirectionMode,
   GenerationMode,
   GrammarPoint,
   PolitenessStyle,
   PracticeCard,
   QueueWriteResult,
+  SessionUser,
   Settings,
   Tab,
   Token,
@@ -41,6 +46,45 @@ function parseNewWordRange(value: string): { new_words_min: number; new_words_ma
 }
 
 export default function App() {
+  if (!authEnabled || !authClient) {
+    return <SenseiApp user={null} onSignOut={null} />;
+  }
+  return <AuthenticatedApp />;
+}
+
+function AuthenticatedApp() {
+  const session = authClient!.useSession();
+  const user = session.data?.user ?? null;
+
+  const signOut = async () => {
+    clearCachedToken();
+    await authClient!.signOut();
+  };
+
+  if (session.isPending) {
+    return (
+      <div className="auth-shell">
+        <div className="auth-card">
+          <p className="muted">Checking your session…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <AuthScreen />;
+  }
+
+  return <SenseiApp user={user} onSignOut={signOut} />;
+}
+
+function SenseiApp({
+  user,
+  onSignOut,
+}: {
+  user: SessionUser | null;
+  onSignOut: (() => Promise<void>) | null;
+}) {
   const [tab, setTab] = useState<Tab>("practice");
   const [words, setWords] = useState<Word[]>([]);
   const [grammar, setGrammar] = useState<GrammarPoint[]>([]);
@@ -131,6 +175,8 @@ export default function App() {
           setSettings={setSettings}
           setError={setError}
           refreshSettings={refreshSettings}
+          user={user}
+          onSignOut={onSignOut}
         />
       )}
 
@@ -785,11 +831,15 @@ function SettingsScreen({
   setSettings,
   setError,
   refreshSettings,
+  user,
+  onSignOut,
 }: {
   settings: Settings;
   setSettings: (value: Settings) => void;
   setError: (value: string) => void;
   refreshSettings: () => Promise<void>;
+  user: SessionUser | null;
+  onSignOut: (() => Promise<void>) | null;
 }) {
   const save = async (patch: Partial<Settings>) => {
     setError("");
@@ -903,7 +953,180 @@ function SettingsScreen({
         </p>
         <ImportBatchPanel setError={setError} refreshSettings={refreshSettings} />
       </div>
+
+      <AccountPanel user={user} onSignOut={onSignOut} setError={setError} />
+      <AgentTokensPanel setError={setError} />
     </section>
+  );
+}
+
+function formatTimestamp(value: string | null): string {
+  if (!value) return "Never";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString();
+}
+
+function AccountPanel({
+  user,
+  onSignOut,
+  setError,
+}: {
+  user: SessionUser | null;
+  onSignOut: (() => Promise<void>) | null;
+  setError: (value: string) => void;
+}) {
+  if (!user && !onSignOut) {
+    return (
+      <div className="settings-card stack">
+        <h3 className="section-title">Account</h3>
+        <p className="muted">Local development mode is active because Neon Auth is not configured.</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="settings-card stack">
+      <h3 className="section-title">Account</h3>
+      <p>
+        Signed in as <strong>{user?.email || user?.name || "your account"}</strong>
+      </p>
+      {onSignOut && (
+        <button
+          className="btn quiet"
+          onClick={async () => {
+            try {
+              await onSignOut();
+            } catch (err) {
+              setError(err instanceof Error ? err.message : "Could not sign out");
+            }
+          }}
+        >
+          Sign Out
+        </button>
+      )}
+    </div>
+  );
+}
+
+function AgentTokensPanel({ setError }: { setError: (value: string) => void }) {
+  const [tokens, setTokens] = useState<ApiToken[]>([]);
+  const [name, setName] = useState("Grok Bot");
+  const [created, setCreated] = useState<ApiTokenCreated | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState("");
+
+  const refresh = useCallback(async () => {
+    setTokens(await api.get<ApiToken[]>("/api/tokens"));
+  }, []);
+
+  useEffect(() => {
+    refresh().catch((err: Error) => setError(err.message));
+  }, [refresh, setError]);
+
+  const generate = async () => {
+    setBusy(true);
+    setError("");
+    setCopied("");
+    try {
+      const next = await api.post<ApiTokenCreated>("/api/tokens", { name });
+      setCreated(next);
+      setName("Grok Bot");
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not generate a token");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copy = async (value: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(label);
+    } catch {
+      setError("Clipboard unavailable. Copy the token manually.");
+    }
+  };
+
+  const agentSnippet = () => {
+    const origin = window.location.origin;
+    const token = created?.token || "sensei_YOUR_TOKEN";
+    return [
+      "You are helping me practice Japanese with the Sensei app.",
+      `Base URL: ${origin}`,
+      `Authorization: Bearer ${token}`,
+      "or X-API-Key: " + token,
+      `1. GET ${origin}/api/agent/context`,
+      `2. POST ${origin}/api/practice/queue with JSON { "items": [ ... ] }`,
+      `3. POST ${origin}/api/agent/words to add pre-filled vocabulary`,
+    ].join("\n");
+  };
+
+  return (
+    <div className="settings-card stack">
+      <h3 className="section-title">Agent API Tokens</h3>
+      <p className="section-copy">
+        Generate a personal token so an external agent can read your study context and queue sentences. The raw token is
+        shown only once.
+      </p>
+      <label className="field">
+        Token label
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Grok Bot" />
+      </label>
+      <button className="btn primary" disabled={busy || !name.trim()} onClick={generate}>
+        {busy ? "Generating…" : "Generate Token"}
+      </button>
+
+      {created && (
+        <div className="token-reveal stack">
+          <p>
+            Copy this token now. It will not be shown again.
+          </p>
+          <code className="token-value">{created.token}</code>
+          <div className="row">
+            <button className="btn primary" onClick={() => copy(created.token, "Token copied.")}>
+              Copy
+            </button>
+            <button className="btn quiet" onClick={() => copy(agentSnippet(), "Agent instructions copied.")}>
+              Copy agent instructions
+            </button>
+          </div>
+        </div>
+      )}
+
+      {tokens.length === 0 && <p className="muted">No active tokens yet.</p>}
+      {tokens.map((token) => (
+        <article className="token-card" key={token.id}>
+          <div className="spread">
+            <strong>{token.name}</strong>
+            <span className="badge">{token.token_prefix}…</span>
+          </div>
+          <p className="muted">
+            Created {formatTimestamp(token.created_at)} · Last used {formatTimestamp(token.last_used_at)}
+          </p>
+          <button
+            className="btn quiet danger"
+            onClick={async () => {
+              try {
+                await api.delete(`/api/tokens/${token.id}`);
+                if (created?.id === token.id) setCreated(null);
+                await refresh();
+              } catch (err) {
+                setError(err instanceof Error ? err.message : "Could not revoke token");
+              }
+            }}
+          >
+            Revoke
+          </button>
+        </article>
+      ))}
+
+      <button className="btn quiet" onClick={() => copy(agentSnippet(), "Agent instructions copied.")}>
+        Copy agent instructions
+      </button>
+      {copied && <div className="banner ok">{copied}</div>}
+    </div>
   );
 }
 
@@ -916,17 +1139,16 @@ function ImportBatchPanel({
 }) {
   const [open, setOpen] = useState(false);
   const [payload, setPayload] = useState("");
-  const [token, setToken] = useState("");
   const [message, setMessage] = useState("");
 
   const copyPrompt = async () => {
     const origin = window.location.origin;
     const prompt = [
-      "You are helping Ferran practice Japanese with the Sensei app.",
+      "You are helping me practice Japanese with the Sensei app.",
       `1. GET ${origin}/api/agent/context and read vocabulary, active grammar, settings, and batch_schema.`,
-      "2. Generate 10 practice sentences that reuse his known words, follow the current direction/politeness settings, and introduce 1-2 natural new words.",
+      "2. Generate 10 practice sentences that reuse my known words, follow the current direction/politeness settings, and introduce 1-2 natural new words.",
       `3. POST ${origin}/api/practice/queue with JSON matching batch_schema: { \"items\": [ ... ] }.`,
-      "If SENSEI_API_TOKEN is set, send Authorization: Bearer <token> or X-API-Key: <token>.",
+      "Send Authorization: Bearer <personal Sensei token> or X-API-Key: <personal Sensei token>. Generate the token in Settings.",
     ].join("\n");
     try {
       await navigator.clipboard.writeText(prompt);
@@ -942,7 +1164,6 @@ function ImportBatchPanel({
     setError("");
     setMessage("");
     try {
-      if (token.trim()) saveApiToken(token);
       const parsed = JSON.parse(payload) as unknown;
       const body = Array.isArray(parsed) ? { items: parsed } : parsed;
       const result = await api.post<QueueWriteResult>("/api/practice/queue", body);
@@ -972,14 +1193,6 @@ function ImportBatchPanel({
               value={payload}
               onChange={(e) => setPayload(e.target.value)}
               placeholder='{"items":[{"direction":"jp_to_en","japanese":"...","english":"...","politeness":"polite"}]}'
-            />
-          </label>
-          <label className="field">
-            Optional API token
-            <input
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-              placeholder="Only needed if SENSEI_API_TOKEN is set"
             />
           </label>
           <button className="btn primary" disabled={!payload.trim()} onClick={importBatch}>

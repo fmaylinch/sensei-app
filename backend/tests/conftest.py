@@ -4,12 +4,12 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from app.auth import reset_jwks_cache
 from app.config import get_settings
 from app.database import configure_database, get_db, get_session_factory, init_db
 from app.llm import set_llm_client_factory
 from app.main import app
 from app.schemas import EnrichedWord, GeneratedSentence, SentenceToken
-from app.services import get_or_create_settings
 
 
 SAMPLE_ENRICHMENT = {
@@ -87,6 +87,14 @@ class FakeLLM:
         )
 
 
+def _disable_auth_env(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.delenv("NEON_AUTH_JWKS_URL", raising=False)
+    monkeypatch.delenv("NEON_AUTH_BASE_URL", raising=False)
+    monkeypatch.delenv("SENSEI_API_TOKEN", raising=False)
+    get_settings.cache_clear()
+    reset_jwks_cache()
+
+
 @pytest.fixture()
 def fake_llm() -> FakeLLM:
     return FakeLLM()
@@ -96,14 +104,9 @@ def fake_llm() -> FakeLLM:
 def client(tmp_path, fake_llm: FakeLLM, monkeypatch) -> Generator[TestClient, None, None]:
     db_url = f"sqlite:///{tmp_path / 'test.db'}"
     monkeypatch.setenv("DATABASE_URL", db_url)
-    get_settings.cache_clear()
+    _disable_auth_env(monkeypatch)
     configure_database(db_url)
     init_db()
-    db = get_session_factory()()
-    try:
-        get_or_create_settings(db)
-    finally:
-        db.close()
 
     set_llm_client_factory(lambda model_name=None: fake_llm)
 
@@ -120,3 +123,4 @@ def client(tmp_path, fake_llm: FakeLLM, monkeypatch) -> Generator[TestClient, No
     app.dependency_overrides.clear()
     set_llm_client_factory(__import__("app.llm", fromlist=["LangChainLLMClient"]).LangChainLLMClient)
     get_settings.cache_clear()
+    reset_jwks_cache()
