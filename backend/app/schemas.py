@@ -8,6 +8,7 @@ DirectionMode = Literal["alternating", "jp_to_en", "en_to_jp"]
 PracticeDirection = Literal["jp_to_en", "en_to_jp"]
 PolitenessStyle = Literal["mixed", "polite", "plain"]
 Politeness = Literal["plain", "polite"]
+GenerationMode = Literal["auto", "queue_only", "live_api"]
 
 
 class WordOut(BaseModel):
@@ -88,6 +89,9 @@ class SettingsOut(BaseModel):
     llm_model: str
     effective_llm_model: str
     database: str
+    generation_mode: GenerationMode
+    queue_count: int
+    llm_configured: bool
 
     model_config = {"from_attributes": True}
 
@@ -101,6 +105,7 @@ class SettingsUpdate(BaseModel):
     new_words_min: int | None = Field(default=None, ge=0, le=3)
     new_words_max: int | None = Field(default=None, ge=0, le=3)
     llm_model_override: str | None = None
+    generation_mode: GenerationMode | None = None
 
     @field_validator("llm_model_override")
     @classmethod
@@ -170,3 +175,204 @@ class SeedResult(BaseModel):
     words_added: int
     grammar_added: int
     message: str
+
+
+class QueueNewWord(BaseModel):
+    surface: str
+    reading: str = ""
+    meaning: str = ""
+    part_of_speech: str = Field(default="", alias="pos")
+    dict_form: str | None = None
+    dict_reading: str | None = None
+
+    model_config = {"populate_by_name": True}
+
+
+class QueueItemIn(BaseModel):
+    direction: PracticeDirection
+    japanese: str
+    english: str
+    politeness: Politeness
+    tokens: list[SentenceToken] = Field(default_factory=list)
+    grammar_name: str | None = None
+    grammar_pattern: str | None = None
+    known_word_ids: list[int] = Field(default_factory=list)
+    known_word_terms: list[str] = Field(default_factory=list)
+    new_words: list[QueueNewWord] = Field(default_factory=list)
+    notes: str | None = None
+    note: str | None = None
+
+    @field_validator("japanese", "english")
+    @classmethod
+    def require_text(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("must not be empty")
+        return stripped
+
+
+class QueueBatchIn(BaseModel):
+    items: list[QueueItemIn] = Field(min_length=1, max_length=50)
+
+
+class QueueItemOut(BaseModel):
+    id: int
+    direction: PracticeDirection
+    japanese: str
+    english: str
+    politeness: Politeness
+    tokens: list[SentenceToken]
+    grammar_name: str | None
+    grammar_pattern: str | None
+    known_word_ids: list[int]
+    known_word_terms: list[str]
+    new_words: list[QueueNewWord]
+    notes: str | None
+    created_at: datetime
+    consumed_at: datetime | None
+
+    model_config = {"from_attributes": True}
+
+
+class QueueWriteResult(BaseModel):
+    added: int
+    queue_count: int
+
+
+class QueueListOut(BaseModel):
+    queue_count: int
+    items: list[QueueItemOut]
+
+
+class AgentWordIn(BaseModel):
+    term: str
+    reading: str
+    meaning: str
+    part_of_speech: str = Field(default="", alias="pos")
+
+    model_config = {"populate_by_name": True}
+
+    @field_validator("term", "reading", "meaning")
+    @classmethod
+    def require_text(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("must not be empty")
+        return stripped
+
+
+class AgentWordsIn(BaseModel):
+    words: list[AgentWordIn] = Field(min_length=1, max_length=200)
+
+
+class AgentWordsResult(BaseModel):
+    added: int
+    updated: int
+    words: list[WordOut]
+
+
+class AgentVocabItem(BaseModel):
+    id: int
+    term: str
+    reading: str
+    meaning: str
+    part_of_speech: str
+    practice_count: int
+    last_practiced_at: datetime | None
+
+
+class AgentContextOut(BaseModel):
+    vocabulary: list[AgentVocabItem]
+    active_grammar: list[GrammarOut]
+    settings: dict
+    queue_count: int
+    batch_schema: dict
+    example_payload: dict
+
+
+QUEUE_BATCH_SCHEMA = {
+    "type": "object",
+    "required": ["items"],
+    "properties": {
+        "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+                "type": "object",
+                "required": ["direction", "japanese", "english", "politeness"],
+                "properties": {
+                    "direction": {"enum": ["jp_to_en", "en_to_jp"]},
+                    "japanese": {"type": "string"},
+                    "english": {"type": "string"},
+                    "politeness": {"enum": ["plain", "polite"]},
+                    "tokens": {
+                        "type": "array",
+                        "description": "Furigana ruby segments whose surfaces concatenate to japanese",
+                        "items": {
+                            "type": "object",
+                            "required": ["surface"],
+                            "properties": {
+                                "surface": {"type": "string"},
+                                "reading": {"type": ["string", "null"]},
+                                "is_new": {"type": "boolean"},
+                                "meaning": {"type": ["string", "null"]},
+                                "pos": {"type": ["string", "null"]},
+                                "dict_form": {"type": ["string", "null"]},
+                                "dict_reading": {"type": ["string", "null"]},
+                            },
+                        },
+                    },
+                    "grammar_name": {"type": ["string", "null"]},
+                    "grammar_pattern": {"type": ["string", "null"]},
+                    "known_word_ids": {"type": "array", "items": {"type": "integer"}},
+                    "known_word_terms": {"type": "array", "items": {"type": "string"}},
+                    "new_words": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["surface"],
+                            "properties": {
+                                "surface": {"type": "string"},
+                                "reading": {"type": "string"},
+                                "meaning": {"type": "string"},
+                                "part_of_speech": {"type": "string"},
+                            },
+                        },
+                    },
+                    "notes": {"type": ["string", "null"]},
+                },
+            },
+        }
+    },
+}
+
+QUEUE_EXAMPLE_PAYLOAD = {
+    "items": [
+        {
+            "direction": "jp_to_en",
+            "japanese": "今、友達と音楽を聞いています。",
+            "english": "Right now I am listening to music with a friend.",
+            "politeness": "polite",
+            "tokens": [
+                {"surface": "今", "reading": "いま", "is_new": True, "meaning": "now", "pos": "Noun", "dict_form": "今", "dict_reading": "いま"},
+                {"surface": "、"},
+                {"surface": "友達", "reading": "ともだち"},
+                {"surface": "と"},
+                {"surface": "音楽", "reading": "おんがく", "is_new": True, "meaning": "music", "pos": "Noun", "dict_form": "音楽", "dict_reading": "おんがく"},
+                {"surface": "を"},
+                {"surface": "聞いています", "reading": "きいています"},
+                {"surface": "。"},
+            ],
+            "grammar_name": "Progressive て-form",
+            "grammar_pattern": "〜ています",
+            "known_word_ids": [],
+            "known_word_terms": ["友達", "聞く"],
+            "new_words": [
+                {"surface": "今", "reading": "いま", "meaning": "now", "part_of_speech": "Noun"},
+                {"surface": "音楽", "reading": "おんがく", "meaning": "music", "part_of_speech": "Noun"},
+            ],
+            "notes": "Uses known words 友達 and 聞く with Progressive て-form.",
+        }
+    ]
+}

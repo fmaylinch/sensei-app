@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.database import configure_database, get_session_factory, init_db
-from app.routers import grammar, practice, settings, words
+from app.routers import agent, grammar, practice, settings, words
 from app.routers.words import seed_router
 from app.services import get_or_create_settings
 
@@ -36,6 +36,7 @@ app.include_router(seed_router)
 app.include_router(grammar.router)
 app.include_router(practice.router)
 app.include_router(settings.router)
+app.include_router(agent.router)
 
 
 @app.get("/api/health")

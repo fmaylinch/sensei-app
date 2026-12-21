@@ -1,6 +1,8 @@
 # Sensei
 
-Sensei is a mobile-friendly web app for studying Japanese vocabulary and grammar through LLM-generated practice sentences. Paste the words you already know, keep a list of grammar patterns, and practice Japanese → English or English → Japanese with furigana, politeness, and grammar hints.
+Sensei is a mobile-friendly web app for studying Japanese vocabulary and grammar through practice sentences. Paste the words you already know, keep a list of grammar patterns, and practice Japanese → English or English → Japanese with furigana, politeness, and grammar hints.
+
+Sentences can be generated live with LangChain, or imported as a pre-generated JSON batch from any external agent. The app boots without `OPENAI_API_KEY`; live generation and word auto-fill need a provider key, while queued practice does not.
 
 ## Stack
 
@@ -17,7 +19,7 @@ Sensei is a mobile-friendly web app for studying Japanese vocabulary and grammar
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r backend/requirements.txt
-export OPENAI_API_KEY=sk-...          # needed for word auto-fill and sentence generation
+export OPENAI_API_KEY=sk-...          # optional if you practice from the queue
 export LLM_MODEL=openai:gpt-4o-mini   # optional; this is the default
 cd backend
 uvicorn main:app --reload --port 8000
@@ -52,7 +54,7 @@ pytest
 
 LLM calls are mocked, so tests do not need an API key.
 
-To preview the UI without a provider key, start the backend with `SENSEI_DEMO_LLM=1`. That uses canned enrichments and sentences and is not intended for production.
+To preview live generation without a provider key, start the backend with `SENSEI_DEMO_LLM=1`. That uses canned enrichments and sentences and is not intended for production.
 
 ```bash
 cd frontend
@@ -63,18 +65,98 @@ npm run build
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
-| `OPENAI_API_KEY` | Yes, for the default model | OpenAI key used by LangChain |
+| `OPENAI_API_KEY` | Only for live OpenAI generation | OpenAI key used by LangChain |
 | `LLM_MODEL` | No | LangChain model id, default `openai:gpt-4o-mini`. Swap providers with values such as `anthropic:claude-3-5-haiku` and the matching API key |
 | `DATABASE_URL` | Yes on Vercel | PostgreSQL URL. If unset, the app uses SQLite locally |
+| `SENSEI_API_TOKEN` | No | If set, agent/queue endpoints require `Authorization: Bearer <token>` or `X-API-Key: <token>`. Leave unset for local development |
 | `ANTHROPIC_API_KEY` / `GOOGLE_API_KEY` / `XAI_API_KEY` | Only if selected | Provider keys for non-OpenAI models |
 
 You can also set an optional model override in the Settings tab. The backend still reads the provider key from the environment.
 
+## Agent / Queue API
+
+External agents, or Ferran pasting JSON, can fetch study context and push ready-made sentences. When `SENSEI_API_TOKEN` is unset, these endpoints accept requests without a token.
+
+### Fetch context
+
+```bash
+curl -sS http://localhost:8000/api/agent/context \
+  -H "Authorization: Bearer $SENSEI_API_TOKEN"
+```
+
+The response includes vocabulary sorted by least-recently practiced first (`id`, `term`, `reading`, `meaning`, `part_of_speech`, `practice_count`, `last_practiced_at`), active grammar, current practice settings, `queue_count`, and a `batch_schema` plus `example_payload` for `POST /api/practice/queue`.
+
+### Push a batch of sentences
+
+```bash
+curl -sS -X POST http://localhost:8000/api/practice/queue \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: $SENSEI_API_TOKEN" \
+  -d '{
+    "items": [
+      {
+        "direction": "jp_to_en",
+        "japanese": "今、友達と音楽を聞いています。",
+        "english": "Right now I am listening to music with a friend.",
+        "politeness": "polite",
+        "tokens": [
+          {"surface": "今", "reading": "いま", "is_new": true, "meaning": "now", "pos": "Noun"},
+          {"surface": "、"},
+          {"surface": "友達", "reading": "ともだち"},
+          {"surface": "と"},
+          {"surface": "音楽", "reading": "おんがく"},
+          {"surface": "を"},
+          {"surface": "聞いています", "reading": "きいています"},
+          {"surface": "。"}
+        ],
+        "grammar_name": "Progressive て-form",
+        "grammar_pattern": "〜ています",
+        "known_word_terms": ["友達", "聞く"],
+        "new_words": [
+          {"surface": "今", "reading": "いま", "meaning": "now", "part_of_speech": "Noun"}
+        ],
+        "notes": "Queued from an external agent"
+      }
+    ]
+  }'
+```
+
+`items` must contain 1–50 sentences. The response is `{ "added": N, "queue_count": total }`.
+
+```bash
+curl -sS http://localhost:8000/api/practice/queue
+curl -sS -X DELETE http://localhost:8000/api/practice/queue
+```
+
+### Insert pre-filled words
+
+```bash
+curl -sS -X POST http://localhost:8000/api/agent/words \
+  -H "Content-Type: application/json" \
+  -d '{
+    "words": [
+      {"term": "天気", "reading": "てんき", "meaning": "weather", "part_of_speech": "Noun"}
+    ]
+  }'
+```
+
+This upserts by `term` and does not call an LLM.
+
+### Generation modes
+
+In Settings, `generation_mode` can be:
+
+- `auto` (default): serve the next queued sentence first; if the queue is empty and an LLM key is configured, generate live; otherwise return a clear empty-queue message
+- `queue_only`: never call the LLM
+- `live_api`: always generate live
+
+The Practice screen can also import a JSON batch and copy an agent prompt.
+
 ## Deploy on Vercel
 
 1. Import this GitHub repository into Vercel.
-2. Set `OPENAI_API_KEY` and `DATABASE_URL` (Neon, Supabase, Vercel Postgres, or any PostgreSQL URL).
-3. Optionally set `LLM_MODEL`.
+2. Set `DATABASE_URL` (Neon, Supabase, Vercel Postgres, or any PostgreSQL URL).
+3. Set `OPENAI_API_KEY` if you want live generation, and optionally `LLM_MODEL` and `SENSEI_API_TOKEN`.
 4. Deploy.
 
 `vercel.json` uses Vercel Services so the Vite frontend and FastAPI backend build and ship together. `/api/*` goes to FastAPI; every other path goes to the React app.
@@ -83,9 +165,9 @@ SQLite is only for local development. Serverless filesystems do not persist, so 
 
 ## Using the app
 
-1. Open **Words** and paste Japanese words, or tap **Load sample words & grammar**.
+1. Open **Words** and paste Japanese words, load samples, or insert pre-filled words through `/api/agent/words`.
 2. Add or pause grammar points on **Grammar**.
-3. On **Practice**, generate a sentence, toggle furigana / politeness / grammar hints, then reveal the translation.
+3. On **Practice**, generate or dequeue a sentence, toggle furigana / politeness / grammar hints, then reveal the translation.
 4. Japanese sentences render as a single `<p lang="ja">` block. With furigana off, the sentence is plain text. With furigana on, readings use `<ruby>` and the `<rt>` text is not selectable, which keeps iPhone Speak Selection from duplicating kana.
 5. New words appear as pills **below** the sentence. Tap one to inspect it, then **+ Add to word list**.
 

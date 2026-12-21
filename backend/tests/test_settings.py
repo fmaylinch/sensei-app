@@ -7,6 +7,8 @@ def test_settings_round_trip(client):
     assert body["new_words_max"] == 2
     assert body["llm_model"] == "openai:gpt-4o-mini"
     assert body["database"] == "sqlite"
+    assert body["generation_mode"] == "auto"
+    assert body["queue_count"] == 0
 
     updated = client.put(
         "/api/settings",

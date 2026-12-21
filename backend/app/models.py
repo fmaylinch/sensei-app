@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -58,6 +58,26 @@ class AppSettings(Base):
     new_words_max: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
     llm_model_override: Mapped[str | None] = mapped_column(String(160))
     last_direction: Mapped[str | None] = mapped_column(String(32))
+    generation_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="auto")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )
+
+
+class PracticeQueueItem(Base):
+    __tablename__ = "practice_queue"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    direction: Mapped[str] = mapped_column(String(32), nullable=False)
+    japanese: Mapped[str] = mapped_column(Text, nullable=False)
+    english: Mapped[str] = mapped_column(Text, nullable=False)
+    politeness: Mapped[str] = mapped_column(String(16), nullable=False)
+    tokens: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    grammar_name: Mapped[str | None] = mapped_column(String(160))
+    grammar_pattern: Mapped[str | None] = mapped_column(String(240))
+    known_word_ids: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    known_word_terms: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    new_words: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

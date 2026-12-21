@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api } from "./api";
+import { api, saveApiToken } from "./api";
 import { JapaneseSentence } from "./JapaneseSentence";
 import type {
   DirectionMode,
+  GenerationMode,
   GrammarPoint,
   PolitenessStyle,
   PracticeCard,
+  QueueWriteResult,
   Settings,
   Tab,
   Token,
@@ -101,6 +103,7 @@ export default function App() {
           setAddedKeys={setAddedKeys}
           onWordsChanged={() => refreshWords()}
           onNeedWords={() => setTab("words")}
+          refreshSettings={refreshSettings}
         />
       )}
       {tab === "words" && (
@@ -127,6 +130,7 @@ export default function App() {
           settings={settings}
           setSettings={setSettings}
           setError={setError}
+          refreshSettings={refreshSettings}
         />
       )}
 
@@ -164,6 +168,7 @@ function PracticeScreen({
   setAddedKeys,
   onWordsChanged,
   onNeedWords,
+  refreshSettings,
 }: {
   words: Word[];
   knownSurfaces: Set<string>;
@@ -181,6 +186,7 @@ function PracticeScreen({
   setAddedKeys: (value: Set<string> | ((current: Set<string>) => Set<string>)) => void;
   onWordsChanged: () => Promise<void>;
   onNeedWords: () => void;
+  refreshSettings: () => Promise<void>;
 }) {
   const [showFurigana, setShowFurigana] = useState(true);
   const [showPoliteness, setShowPoliteness] = useState(true);
@@ -201,8 +207,10 @@ function PracticeScreen({
       setCard(next);
       setRevealed(false);
       setSelected(null);
+      await refreshSettings();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not generate a sentence");
+      await refreshSettings().catch(() => undefined);
     } finally {
       setBusy(false);
     }
@@ -239,6 +247,23 @@ function PracticeScreen({
           Sentences stay in one uninterrupted Japanese text block so iPhone Speak Selection can read them cleanly.
         </p>
       </div>
+
+      {settings && settings.queue_count > 0 && (
+        <div className="badge accent">{settings.queue_count} queued sentence{settings.queue_count === 1 ? "" : "s"}</div>
+      )}
+      {!card &&
+        settings &&
+        settings.queue_count === 0 &&
+        (settings.generation_mode === "queue_only" || !settings.llm_configured) && (
+          <div className="panel empty stack">
+            <p>
+              The practice queue is empty
+              {settings.generation_mode === "queue_only" ? "" : " and no LLM API key is configured"}.
+              Import a JSON batch or copy the agent prompt to generate sentences elsewhere.
+            </p>
+            <ImportBatchPanel setError={setError} refreshSettings={refreshSettings} />
+          </div>
+        )}
 
       <div className="stack">
         <label className="toggle">
@@ -759,10 +784,12 @@ function SettingsScreen({
   settings,
   setSettings,
   setError,
+  refreshSettings,
 }: {
   settings: Settings;
   setSettings: (value: Settings) => void;
   setError: (value: string) => void;
+  refreshSettings: () => Promise<void>;
 }) {
   const save = async (patch: Partial<Settings>) => {
     setError("");
@@ -805,6 +832,18 @@ function SettingsScreen({
             checked={settings.grammar_hint_default}
             onChange={(e) => save({ grammar_hint_default: e.target.checked })}
           />
+        </label>
+
+        <label className="field">
+          Generation mode
+          <select
+            value={settings.generation_mode}
+            onChange={(e) => save({ generation_mode: e.target.value as GenerationMode })}
+          >
+            <option value="auto">Auto · queue first, then live API</option>
+            <option value="queue_only">Queue only</option>
+            <option value="live_api">Live API only</option>
+          </select>
         </label>
 
         <label className="field">
@@ -858,10 +897,97 @@ function SettingsScreen({
           />
         </label>
         <p className="muted">
-          Effective model: {settings.effective_llm_model}. Database: {settings.database}. Swap providers by changing
-          LLM_MODEL and the matching API key.
+          Effective model: {settings.effective_llm_model}. Database: {settings.database}. LLM configured:{" "}
+          {settings.llm_configured ? "yes" : "no"}. Queue: {settings.queue_count}. Swap providers by changing LLM_MODEL
+          and the matching API key.
         </p>
+        <ImportBatchPanel setError={setError} refreshSettings={refreshSettings} />
       </div>
     </section>
+  );
+}
+
+function ImportBatchPanel({
+  setError,
+  refreshSettings,
+}: {
+  setError: (value: string) => void;
+  refreshSettings: () => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [payload, setPayload] = useState("");
+  const [token, setToken] = useState("");
+  const [message, setMessage] = useState("");
+
+  const copyPrompt = async () => {
+    const origin = window.location.origin;
+    const prompt = [
+      "You are helping Ferran practice Japanese with the Sensei app.",
+      `1. GET ${origin}/api/agent/context and read vocabulary, active grammar, settings, and batch_schema.`,
+      "2. Generate 10 practice sentences that reuse his known words, follow the current direction/politeness settings, and introduce 1-2 natural new words.",
+      `3. POST ${origin}/api/practice/queue with JSON matching batch_schema: { \"items\": [ ... ] }.`,
+      "If SENSEI_API_TOKEN is set, send Authorization: Bearer <token> or X-API-Key: <token>.",
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setMessage("Copied agent prompt.");
+    } catch {
+      setPayload(prompt);
+      setOpen(true);
+      setMessage("Clipboard unavailable. The prompt is in the box below.");
+    }
+  };
+
+  const importBatch = async () => {
+    setError("");
+    setMessage("");
+    try {
+      if (token.trim()) saveApiToken(token);
+      const parsed = JSON.parse(payload) as unknown;
+      const body = Array.isArray(parsed) ? { items: parsed } : parsed;
+      const result = await api.post<QueueWriteResult>("/api/practice/queue", body);
+      setMessage(`Imported ${result.added} sentence${result.added === 1 ? "" : "s"}. Queue: ${result.queue_count}.`);
+      setPayload("");
+      await refreshSettings();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not import JSON batch");
+    }
+  };
+
+  return (
+    <div className="stack">
+      <div className="row">
+        <button className="btn quiet" onClick={() => setOpen((value) => !value)}>
+          {open ? "Hide JSON import" : "Import JSON Batch"}
+        </button>
+        <button className="btn quiet" onClick={copyPrompt}>
+          Copy Agent Prompt
+        </button>
+      </div>
+      {open && (
+        <div className="panel stack">
+          <label className="field">
+            Paste a practice batch
+            <textarea
+              value={payload}
+              onChange={(e) => setPayload(e.target.value)}
+              placeholder='{"items":[{"direction":"jp_to_en","japanese":"...","english":"...","politeness":"polite"}]}'
+            />
+          </label>
+          <label className="field">
+            Optional API token
+            <input
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              placeholder="Only needed if SENSEI_API_TOKEN is set"
+            />
+          </label>
+          <button className="btn primary" disabled={!payload.trim()} onClick={importBatch}>
+            Add batch to queue
+          </button>
+        </div>
+      )}
+      {message && <div className="banner ok">{message}</div>}
+    </div>
   );
 }

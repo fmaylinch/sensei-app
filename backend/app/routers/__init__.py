@@ -1,3 +1,3 @@
-from app.routers import grammar, practice, settings, words
+from app.routers import agent, grammar, practice, settings, words
 
-__all__ = ["grammar", "practice", "settings", "words"]
+__all__ = ["agent", "grammar", "practice", "settings", "words"]

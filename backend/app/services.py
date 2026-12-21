@@ -1,15 +1,21 @@
+import os
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.llm import LLMError, get_llm_client
-from app.models import AppSettings, GrammarPoint, Word, utcnow
+from app.llm import LLMError, LangChainLLMClient, get_llm_client
+from app.models import AppSettings, GrammarPoint, PracticeQueueItem, Word, utcnow
 from app.schemas import (
+    QUEUE_BATCH_SCHEMA,
+    QUEUE_EXAMPLE_PAYLOAD,
+    AgentWordIn,
     GrammarCreate,
     GrammarUpdate,
     PracticeCard,
+    QueueItemIn,
+    QueueNewWord,
     SentenceToken,
     SettingsUpdate,
     WordCreate,
@@ -17,6 +23,7 @@ from app.schemas import (
 )
 from app.seed_data import SAMPLE_GRAMMAR, SAMPLE_WORDS
 from app.selection import (
+    _aware,
     pick_direction,
     pick_focus_words,
     pick_grammar,
@@ -25,6 +32,7 @@ from app.selection import (
 )
 from app.textutil import clamp_new_word_range, parse_word_list
 from app.config import get_settings
+from app import llm as llm_module
 
 
 def get_or_create_settings(db: Session) -> AppSettings:
@@ -53,6 +61,9 @@ def settings_payload(db: Session) -> dict:
         "llm_model": env_model,
         "effective_llm_model": override or env_model,
         "database": get_settings().database_kind,
+        "generation_mode": row.generation_mode or "auto",
+        "queue_count": unconsumed_queue_count(db),
+        "llm_configured": llm_is_configured(),
     }
 
 
@@ -301,6 +312,268 @@ def _mark_practiced_words(db: Session, surfaces: set[str]) -> None:
     for word in words:
         word.practice_count += 1
         word.last_practiced_at = now
+
+
+def llm_is_configured() -> bool:
+    settings = get_settings()
+    if settings.sensei_demo_llm:
+        return True
+    if llm_module._client_factory is not LangChainLLMClient:
+        return True
+    model = settings.llm_model
+    provider = model.split(":", 1)[0] if ":" in model else "openai"
+    env_map = {
+        "openai": ["OPENAI_API_KEY"],
+        "anthropic": ["ANTHROPIC_API_KEY"],
+        "google": ["GOOGLE_API_KEY", "GEMINI_API_KEY"],
+        "google_genai": ["GOOGLE_API_KEY", "GEMINI_API_KEY"],
+        "google_vertexai": ["GOOGLE_API_KEY", "GEMINI_API_KEY"],
+        "xai": ["XAI_API_KEY"],
+        "groq": ["GROQ_API_KEY"],
+    }
+    keys = env_map.get(provider, ["OPENAI_API_KEY"])
+    if settings.openai_api_key and provider == "openai":
+        return True
+    return any(os.getenv(key) for key in keys)
+
+
+def unconsumed_queue_count(db: Session) -> int:
+    return len(
+        list(db.scalars(select(PracticeQueueItem.id).where(PracticeQueueItem.consumed_at.is_(None))))
+    )
+
+
+def list_unconsumed_queue(db: Session) -> list[PracticeQueueItem]:
+    return list(
+        db.scalars(
+            select(PracticeQueueItem)
+            .where(PracticeQueueItem.consumed_at.is_(None))
+            .order_by(PracticeQueueItem.created_at.asc(), PracticeQueueItem.id.asc())
+        )
+    )
+
+
+def _normalize_tokens(item: QueueItemIn) -> list[dict]:
+    if item.tokens:
+        return [token.model_dump() for token in item.tokens]
+    return [SentenceToken(surface=item.japanese).model_dump()]
+
+
+def enqueue_practice_items(db: Session, items: list[QueueItemIn]) -> dict:
+    added = 0
+    for item in items:
+        db.add(
+            PracticeQueueItem(
+                direction=item.direction,
+                japanese=item.japanese,
+                english=item.english,
+                politeness=item.politeness,
+                tokens=_normalize_tokens(item),
+                grammar_name=item.grammar_name,
+                grammar_pattern=item.grammar_pattern,
+                known_word_ids=item.known_word_ids,
+                known_word_terms=item.known_word_terms,
+                new_words=[word.model_dump() for word in item.new_words],
+                notes=item.notes or item.note,
+            )
+        )
+        added += 1
+    db.commit()
+    return {"added": added, "queue_count": unconsumed_queue_count(db)}
+
+
+def clear_unconsumed_queue(db: Session) -> dict:
+    items = list_unconsumed_queue(db)
+    for item in items:
+        db.delete(item)
+    db.commit()
+    return {"ok": True, "cleared": len(items), "queue_count": 0}
+
+
+def _queue_new_words_to_tokens(raw_words: list[dict], known_surfaces: set[str]) -> list[SentenceToken]:
+    tokens: list[SentenceToken] = []
+    seen: set[str] = set()
+    for raw in raw_words:
+        word = QueueNewWord.model_validate(raw)
+        key = word.dict_form or word.surface
+        if key in known_surfaces or key in seen:
+            continue
+        seen.add(key)
+        tokens.append(
+            SentenceToken(
+                surface=word.surface,
+                reading=word.reading or None,
+                is_new=True,
+                meaning=word.meaning or None,
+                pos=word.part_of_speech or None,
+                dict_form=word.dict_form or word.surface,
+                dict_reading=word.dict_reading or word.reading or None,
+            )
+        )
+    return tokens
+
+
+def _mark_practiced_ids_and_terms(db: Session, word_ids: list[int], terms: list[str]) -> list[str]:
+    words: list[Word] = []
+    if word_ids:
+        words.extend(list(db.scalars(select(Word).where(Word.id.in_(word_ids)))))
+    if terms:
+        words.extend(list(db.scalars(select(Word).where(Word.surface.in_(terms)))))
+    unique: dict[int, Word] = {word.id: word for word in words}
+    now = datetime.now(timezone.utc)
+    for word in unique.values():
+        word.practice_count += 1
+        word.last_practiced_at = now
+    return [word.surface for word in unique.values()]
+
+
+def serve_queued_card(db: Session, item: PracticeQueueItem) -> PracticeCard:
+    words = list(db.scalars(select(Word)))
+    known_surfaces = {word.surface for word in words}
+    practiced = _mark_practiced_ids_and_terms(db, item.known_word_ids or [], item.known_word_terms or [])
+
+    grammar = None
+    if item.grammar_name:
+        grammar = db.scalar(select(GrammarPoint).where(GrammarPoint.name == item.grammar_name))
+        if grammar is not None:
+            grammar.practice_count += 1
+            grammar.last_practiced_at = datetime.now(timezone.utc)
+
+    settings = get_or_create_settings(db)
+    settings.last_direction = item.direction
+    item.consumed_at = datetime.now(timezone.utc)
+    db.commit()
+
+    tokens = [SentenceToken.model_validate(token) for token in (item.tokens or [])]
+    if not tokens:
+        tokens = [SentenceToken(surface=item.japanese)]
+    new_words = _queue_new_words_to_tokens(item.new_words or [], known_surfaces)
+    if not new_words:
+        new_words = [
+            token
+            for token in tokens
+            if token.is_new and (token.dict_form or token.surface) not in known_surfaces
+        ]
+
+    return PracticeCard(
+        id=f"queue-{item.id}",
+        direction=item.direction if item.direction in {"jp_to_en", "en_to_jp"} else "jp_to_en",  # type: ignore[arg-type]
+        politeness=item.politeness if item.politeness in {"plain", "polite"} else "plain",  # type: ignore[arg-type]
+        japanese=item.japanese,
+        english=item.english,
+        tokens=tokens,
+        new_words=new_words,
+        grammar_id=grammar.id if grammar else None,
+        grammar_name=item.grammar_name,
+        grammar_pattern=item.grammar_pattern,
+        note=item.notes,
+        focus_words=practiced,
+    )
+
+
+def _empty_queue_error(mode: str) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "code": "queue_empty",
+            "message": (
+                "The practice queue is empty"
+                + (
+                    " and no LLM API key is configured."
+                    if mode == "auto"
+                    else "."
+                )
+                + " Import a JSON batch or ask an agent to POST /api/practice/queue."
+            ),
+            "queue_count": 0,
+            "generation_mode": mode,
+        },
+    )
+
+
+def next_practice_card(db: Session) -> PracticeCard:
+    settings = get_or_create_settings(db)
+    mode = settings.generation_mode or "auto"
+
+    if mode in {"auto", "queue_only"}:
+        queued = list_unconsumed_queue(db)
+        if queued:
+            return serve_queued_card(db, queued[0])
+        if mode == "queue_only":
+            raise _empty_queue_error(mode)
+        if not llm_is_configured():
+            raise _empty_queue_error(mode)
+
+    return generate_practice_card(db)
+
+
+def upsert_agent_words(db: Session, words: list[AgentWordIn]) -> dict:
+    added = 0
+    updated = 0
+    saved: list[Word] = []
+    for item in words:
+        existing = db.scalar(select(Word).where(Word.surface == item.term))
+        if existing:
+            existing.reading = item.reading
+            existing.meaning = item.meaning
+            existing.pos = item.part_of_speech
+            existing.updated_at = utcnow()
+            saved.append(existing)
+            updated += 1
+        else:
+            word = Word(
+                surface=item.term,
+                reading=item.reading,
+                meaning=item.meaning,
+                pos=item.part_of_speech,
+            )
+            db.add(word)
+            saved.append(word)
+            added += 1
+    db.commit()
+    for word in saved:
+        db.refresh(word)
+    return {"added": added, "updated": updated, "words": saved}
+
+
+def agent_context(db: Session) -> dict:
+    words = list(db.scalars(select(Word)))
+    ranked = sorted(
+        words,
+        key=lambda word: (
+            word.last_practiced_at is not None,
+            _aware(word.last_practiced_at),
+            word.practice_count,
+            word.id,
+        ),
+    )
+    grammar = [point for point in list_grammar(db) if point.active]
+    settings = get_or_create_settings(db)
+    return {
+        "vocabulary": [
+            {
+                "id": word.id,
+                "term": word.surface,
+                "reading": word.reading,
+                "meaning": word.meaning,
+                "part_of_speech": word.pos,
+                "practice_count": word.practice_count,
+                "last_practiced_at": word.last_practiced_at,
+            }
+            for word in ranked
+        ],
+        "active_grammar": grammar,
+        "settings": {
+            "direction_mode": settings.direction_mode,
+            "politeness_style": settings.politeness_style,
+            "new_words_min": settings.new_words_min,
+            "new_words_max": settings.new_words_max,
+            "generation_mode": settings.generation_mode or "auto",
+        },
+        "queue_count": unconsumed_queue_count(db),
+        "batch_schema": QUEUE_BATCH_SCHEMA,
+        "example_payload": QUEUE_EXAMPLE_PAYLOAD,
+    }
 
 
 def generate_practice_card(db: Session) -> PracticeCard:

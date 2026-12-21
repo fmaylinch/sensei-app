@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     database_url: str | None = None
     vercel: str | None = None
     sensei_demo_llm: bool = False
+    sensei_api_token: str | None = None
 
     @property
     def resolved_database_url(self) -> str:

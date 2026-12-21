@@ -3,6 +3,7 @@ export type DirectionMode = "alternating" | "jp_to_en" | "en_to_jp";
 export type PracticeDirection = "jp_to_en" | "en_to_jp";
 export type PolitenessStyle = "mixed" | "polite" | "plain";
 export type Politeness = "plain" | "polite";
+export type GenerationMode = "auto" | "queue_only" | "live_api";
 
 export interface Word {
   id: number;
@@ -41,6 +42,9 @@ export interface Settings {
   llm_model: string;
   effective_llm_model: string;
   database: string;
+  generation_mode: GenerationMode;
+  queue_count: number;
+  llm_configured: boolean;
 }
 
 export interface Token {
@@ -72,4 +76,9 @@ export interface WordImportResult {
   added: Word[];
   skipped: string[];
   message: string;
+}
+
+export interface QueueWriteResult {
+  added: number;
+  queue_count: number;
 }
