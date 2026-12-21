@@ -1,0 +1,18 @@
+from fastapi import APIRouter, Depends
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.schemas import SettingsOut, SettingsUpdate
+from app.services import settings_payload, update_settings
+
+router = APIRouter(prefix="/api/settings", tags=["settings"])
+
+
+@router.get("", response_model=SettingsOut)
+def get_settings_route(db: Session = Depends(get_db)) -> SettingsOut:
+    return SettingsOut.model_validate(settings_payload(db))
+
+
+@router.put("", response_model=SettingsOut)
+def put_settings(payload: SettingsUpdate, db: Session = Depends(get_db)) -> SettingsOut:
+    return SettingsOut.model_validate(update_settings(db, payload))

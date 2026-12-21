@@ -1,0 +1,867 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { api } from "./api";
+import { JapaneseSentence } from "./JapaneseSentence";
+import type {
+  DirectionMode,
+  GrammarPoint,
+  PolitenessStyle,
+  PracticeCard,
+  Settings,
+  Tab,
+  Token,
+  Word,
+  WordImportResult,
+} from "./types";
+
+const TABS: { id: Tab; label: string }[] = [
+  { id: "practice", label: "Practice" },
+  { id: "words", label: "Words" },
+  { id: "grammar", label: "Grammar" },
+  { id: "settings", label: "Settings" },
+];
+
+function newWordRangeValue(min: number, max: number): string {
+  if (min === 0 && max === 0) return "0";
+  if (min === 1 && max === 1) return "1";
+  if (min === 1 && max === 2) return "1-2";
+  if (min === 2 && max === 2) return "2";
+  if (min === 3 && max === 3) return "3";
+  return `${min}-${max}`;
+}
+
+function parseNewWordRange(value: string): { new_words_min: number; new_words_max: number } {
+  if (value === "0") return { new_words_min: 0, new_words_max: 0 };
+  if (value === "1") return { new_words_min: 1, new_words_max: 1 };
+  if (value === "1-2") return { new_words_min: 1, new_words_max: 2 };
+  if (value === "2") return { new_words_min: 2, new_words_max: 2 };
+  if (value === "3") return { new_words_min: 3, new_words_max: 3 };
+  return { new_words_min: 1, new_words_max: 2 };
+}
+
+export default function App() {
+  const [tab, setTab] = useState<Tab>("practice");
+  const [words, setWords] = useState<Word[]>([]);
+  const [grammar, setGrammar] = useState<GrammarPoint[]>([]);
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [error, setError] = useState<string>("");
+  const [busy, setBusy] = useState(false);
+  const [practiceCard, setPracticeCard] = useState<PracticeCard | null>(null);
+  const [practiceRevealed, setPracticeRevealed] = useState(false);
+  const [practiceSelected, setPracticeSelected] = useState<Token | null>(null);
+  const [addedKeys, setAddedKeys] = useState<Set<string>>(new Set());
+
+  const refreshWords = useCallback(async (query = "") => {
+    const path = query ? `/api/words?q=${encodeURIComponent(query)}` : "/api/words";
+    setWords(await api.get<Word[]>(path));
+  }, []);
+
+  const refreshGrammar = useCallback(async () => {
+    setGrammar(await api.get<GrammarPoint[]>("/api/grammar"));
+  }, []);
+
+  const refreshSettings = useCallback(async () => {
+    setSettings(await api.get<Settings>("/api/settings"));
+  }, []);
+
+  useEffect(() => {
+    Promise.all([refreshWords(), refreshGrammar(), refreshSettings()]).catch((err: Error) =>
+      setError(err.message)
+    );
+  }, [refreshGrammar, refreshSettings, refreshWords]);
+
+  const knownSurfaces = useMemo(() => new Set(words.map((word) => word.surface)), [words]);
+  const activeGrammarCount = grammar.filter((point) => point.active).length;
+
+  return (
+    <div className="app-shell">
+      <header className="brand">
+        <div>
+          <h1>Sensei</h1>
+          <p>Japanese sentences from the words you already know.</p>
+        </div>
+      </header>
+
+      {error && <div className="banner">{error}</div>}
+
+      {tab === "practice" && (
+        <PracticeScreen
+          words={words}
+          knownSurfaces={knownSurfaces}
+          settings={settings}
+          busy={busy}
+          setBusy={setBusy}
+          setError={setError}
+          card={practiceCard}
+          setCard={setPracticeCard}
+          revealed={practiceRevealed}
+          setRevealed={setPracticeRevealed}
+          selected={practiceSelected}
+          setSelected={setPracticeSelected}
+          addedKeys={addedKeys}
+          setAddedKeys={setAddedKeys}
+          onWordsChanged={() => refreshWords()}
+          onNeedWords={() => setTab("words")}
+        />
+      )}
+      {tab === "words" && (
+        <WordsScreen
+          words={words}
+          busy={busy}
+          setBusy={setBusy}
+          setError={setError}
+          refreshWords={refreshWords}
+          refreshGrammar={refreshGrammar}
+        />
+      )}
+      {tab === "grammar" && (
+        <GrammarScreen
+          grammar={grammar}
+          busy={busy}
+          setBusy={setBusy}
+          setError={setError}
+          refreshGrammar={refreshGrammar}
+        />
+      )}
+      {tab === "settings" && settings && (
+        <SettingsScreen
+          settings={settings}
+          setSettings={setSettings}
+          setError={setError}
+        />
+      )}
+
+      <nav className="bottom-nav" aria-label="Main">
+        {TABS.map((item) => (
+          <button
+            key={item.id}
+            className={tab === item.id ? "active" : ""}
+            onClick={() => setTab(item.id)}
+          >
+            {item.label}
+            {item.id === "words" && <small>{words.length}</small>}
+            {item.id === "grammar" && <small>{activeGrammarCount} active</small>}
+          </button>
+        ))}
+      </nav>
+    </div>
+  );
+}
+
+function PracticeScreen({
+  words,
+  knownSurfaces,
+  settings,
+  busy,
+  setBusy,
+  setError,
+  card,
+  setCard,
+  revealed,
+  setRevealed,
+  selected,
+  setSelected,
+  addedKeys,
+  setAddedKeys,
+  onWordsChanged,
+  onNeedWords,
+}: {
+  words: Word[];
+  knownSurfaces: Set<string>;
+  settings: Settings | null;
+  busy: boolean;
+  setBusy: (value: boolean) => void;
+  setError: (value: string) => void;
+  card: PracticeCard | null;
+  setCard: (value: PracticeCard | null) => void;
+  revealed: boolean;
+  setRevealed: (value: boolean | ((current: boolean) => boolean)) => void;
+  selected: Token | null;
+  setSelected: (value: Token | null) => void;
+  addedKeys: Set<string>;
+  setAddedKeys: (value: Set<string> | ((current: Set<string>) => Set<string>)) => void;
+  onWordsChanged: () => Promise<void>;
+  onNeedWords: () => void;
+}) {
+  const [showFurigana, setShowFurigana] = useState(true);
+  const [showPoliteness, setShowPoliteness] = useState(true);
+  const [showGrammarHint, setShowGrammarHint] = useState(false);
+
+  useEffect(() => {
+    if (!settings) return;
+    setShowFurigana(settings.furigana_default);
+    setShowPoliteness(settings.politeness_hint_default);
+    setShowGrammarHint(settings.grammar_hint_default);
+  }, [settings]);
+
+  const loadNext = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const next = await api.post<PracticeCard>("/api/practice/next");
+      setCard(next);
+      setRevealed(false);
+      setSelected(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not generate a sentence");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const addNewWord = async (token: Token) => {
+    const surface = token.dict_form || token.surface;
+    setBusy(true);
+    setError("");
+    try {
+      await api.post("/api/words", {
+        surface,
+        reading: token.dict_reading || token.reading || "",
+        meaning: token.meaning || "Added from sentence",
+        pos: token.pos || "Word",
+      });
+      setAddedKeys((prev) => new Set(prev).add(surface));
+      await onWordsChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not add word");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const japaneseVisible =
+    card && (card.direction === "jp_to_en" || revealed);
+
+  return (
+    <section className="stack">
+      <div>
+        <h2 className="section-title">Practice</h2>
+        <p className="section-copy">
+          Sentences stay in one uninterrupted Japanese text block so iPhone Speak Selection can read them cleanly.
+        </p>
+      </div>
+
+      <div className="stack">
+        <label className="toggle">
+          Furigana
+          <input type="checkbox" checked={showFurigana} onChange={(e) => setShowFurigana(e.target.checked)} />
+        </label>
+        <label className="toggle">
+          Politeness hint
+          <input type="checkbox" checked={showPoliteness} onChange={(e) => setShowPoliteness(e.target.checked)} />
+        </label>
+        <label className="toggle">
+          Grammar hint
+          <input type="checkbox" checked={showGrammarHint} onChange={(e) => setShowGrammarHint(e.target.checked)} />
+        </label>
+      </div>
+
+      {words.length === 0 ? (
+        <div className="panel empty stack">
+          <p>Add a few words, or load the sample list, then generate your first sentence.</p>
+          <button className="btn primary" onClick={onNeedWords}>
+            Go to Words
+          </button>
+        </div>
+      ) : (
+        <div className="sentence-card">
+          {!card ? (
+            <div className="empty stack">
+              <p>Ready when you are. The next sentence will favor words you have not practiced recently.</p>
+              <button className="btn primary" disabled={busy} onClick={loadNext}>
+                {busy ? "Writing a sentence…" : "Start practice"}
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="spread">
+                <span className="caption">
+                  {card.direction === "jp_to_en" ? "Japanese → English" : "English → Japanese"}
+                </span>
+                <div className="row">
+                  {showPoliteness && (
+                    <span className={`badge ${card.politeness === "polite" ? "accent" : ""}`}>
+                      {card.politeness === "polite" ? "Polite" : "Plain"}
+                    </span>
+                  )}
+                  {showGrammarHint && card.grammar_name && <span className="badge">{card.grammar_name}</span>}
+                </div>
+              </div>
+
+              {card.direction === "jp_to_en" ? (
+                <JapaneseSentence japanese={card.japanese} tokens={card.tokens} showFurigana={showFurigana} />
+              ) : (
+                <p className="english-prompt">{card.english}</p>
+              )}
+
+              {revealed && (
+                <div className="reveal">
+                  <span className="caption">
+                    {card.direction === "jp_to_en" ? "Translation" : "Japanese"}
+                  </span>
+                  {card.direction === "jp_to_en" ? (
+                    <p className="english-prompt">{card.english}</p>
+                  ) : (
+                    <JapaneseSentence japanese={card.japanese} tokens={card.tokens} showFurigana={showFurigana} />
+                  )}
+                  {card.grammar_name && (
+                    <p className="muted">
+                      Grammar practiced: <strong>{card.grammar_name}</strong>
+                      {card.grammar_pattern ? ` (${card.grammar_pattern})` : ""}
+                    </p>
+                  )}
+                  {card.note && <p className="muted">{card.note}</p>}
+                </div>
+              )}
+
+              {japaneseVisible && card.new_words.length > 0 && (
+                <div className="new-words">
+                  <span className="caption">New words</span>
+                  {card.new_words.map((token) => {
+                    const key = token.dict_form || token.surface;
+                    const known = knownSurfaces.has(key) || addedKeys.has(key);
+                    return (
+                      <button
+                        key={key}
+                        className={`pill ${selected?.surface === token.surface ? "active" : ""}`}
+                        onClick={() => setSelected(selected?.surface === token.surface ? null : token)}
+                      >
+                        {known ? `${key} ✓` : key}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {selected && (
+                <div className="detail-card">
+                  <div>
+                    <strong lang="ja">
+                      {selected.dict_form || selected.surface}{" "}
+                      <span className="muted">({selected.dict_reading || selected.reading})</span>
+                    </strong>
+                    <div className="muted">
+                      {selected.meaning} · {selected.pos}
+                    </div>
+                  </div>
+                  {knownSurfaces.has(selected.dict_form || selected.surface) ||
+                  addedKeys.has(selected.dict_form || selected.surface) ? (
+                    <span className="badge ok">Added</span>
+                  ) : (
+                    <button className="btn primary" disabled={busy} onClick={() => addNewWord(selected)}>
+                      + Add to word list
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="spread">
+                <button className="btn primary" onClick={() => setRevealed(!revealed)}>
+                  {revealed ? "Hide translation" : "Reveal translation"}
+                </button>
+                <button className="btn quiet" disabled={busy} onClick={loadNext}>
+                  {busy ? "Writing…" : "Next sentence"}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function WordsScreen({
+  words,
+  busy,
+  setBusy,
+  setError,
+  refreshWords,
+  refreshGrammar,
+}: {
+  words: Word[];
+  busy: boolean;
+  setBusy: (value: boolean) => void;
+  setError: (value: string) => void;
+  refreshWords: (query?: string) => Promise<void>;
+  refreshGrammar: () => Promise<void>;
+}) {
+  const [paste, setPaste] = useState("");
+  const [query, setQuery] = useState("");
+  const [message, setMessage] = useState("");
+  const [editing, setEditing] = useState<Word | null>(null);
+
+  const addWords = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api.post<WordImportResult>("/api/words", { text: paste });
+      setMessage(result.message);
+      setPaste("");
+      await refreshWords(query);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not add words");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const loadSamples = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api.post<{ message: string }>("/api/seed");
+      setMessage(result.message);
+      await Promise.all([refreshWords(query), refreshGrammar()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load samples");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="stack">
+      <div>
+        <h2 className="section-title">Word list</h2>
+        <p className="section-copy">
+          Paste one or more Japanese words separated by spaces, commas, or new lines. Reading, meaning, and part of speech are filled in automatically.
+        </p>
+      </div>
+
+      <div className="panel stack">
+        <label className="field">
+          Paste Japanese words
+          <textarea
+            value={paste}
+            onChange={(e) => setPaste(e.target.value)}
+            placeholder="e.g. 聞く, 美味しい"
+          />
+        </label>
+        <div className="row">
+          <button className="btn primary" disabled={busy || !paste.trim()} onClick={addWords}>
+            {busy ? "Adding…" : "Add words"}
+          </button>
+          <button className="btn quiet" onClick={() => setPaste("天気 歩く 静か")}>
+            Try sample: 天気 歩く 静か
+          </button>
+        </div>
+        {message && <div className="banner ok">{message}</div>}
+        <button className="btn quiet" disabled={busy} onClick={loadSamples}>
+          Load sample words & grammar
+        </button>
+      </div>
+
+      {words.length === 0 && (
+        <div className="panel empty stack">
+          <p>Your list is empty. Load a small starter set, or paste words you already know.</p>
+          <button className="btn primary" disabled={busy} onClick={loadSamples}>
+            Load sample words & grammar
+          </button>
+        </div>
+      )}
+
+      <label className="field">
+        Filter saved words
+        <input
+          type="search"
+          value={query}
+          placeholder="Search kanji, kana, or English..."
+          onChange={async (e) => {
+            const next = e.target.value;
+            setQuery(next);
+            await refreshWords(next);
+          }}
+        />
+      </label>
+
+      {words.map((word) => (
+        <article className="word-card" key={word.id}>
+          {editing?.id === word.id ? (
+            <WordEditor
+              word={editing}
+              onCancel={() => setEditing(null)}
+              onSave={async (payload) => {
+                await api.patch(`/api/words/${word.id}`, payload);
+                setEditing(null);
+                await refreshWords(query);
+              }}
+            />
+          ) : (
+            <>
+              <div className="word-main">
+                <div>
+                  <div className="kanji" lang="ja">
+                    {word.surface}
+                  </div>
+                  <div className="muted" lang="ja">
+                    {word.reading}
+                  </div>
+                </div>
+                <span className="badge">{word.practice_count} seen</span>
+              </div>
+              <p>{word.meaning}</p>
+              <div className="spread">
+                <span className="caption">{word.pos}</span>
+                <div className="row">
+                  <button className="btn quiet" onClick={() => setEditing(word)}>
+                    Edit
+                  </button>
+                  <button
+                    className="btn quiet danger"
+                    onClick={async () => {
+                      await api.delete(`/api/words/${word.id}`);
+                      await refreshWords(query);
+                    }}
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </article>
+      ))}
+    </section>
+  );
+}
+
+function WordEditor({
+  word,
+  onCancel,
+  onSave,
+}: {
+  word: Word;
+  onCancel: () => void;
+  onSave: (payload: Partial<Word>) => Promise<void>;
+}) {
+  const [surface, setSurface] = useState(word.surface);
+  const [reading, setReading] = useState(word.reading);
+  const [meaning, setMeaning] = useState(word.meaning);
+  const [pos, setPos] = useState(word.pos);
+  return (
+    <div className="stack">
+      <label className="field">
+        Word
+        <input value={surface} onChange={(e) => setSurface(e.target.value)} />
+      </label>
+      <label className="field">
+        Reading
+        <input value={reading} onChange={(e) => setReading(e.target.value)} />
+      </label>
+      <label className="field">
+        Meaning
+        <input value={meaning} onChange={(e) => setMeaning(e.target.value)} />
+      </label>
+      <label className="field">
+        Part of speech
+        <input value={pos} onChange={(e) => setPos(e.target.value)} />
+      </label>
+      <div className="row">
+        <button className="btn primary" onClick={() => onSave({ surface, reading, meaning, pos })}>
+          Save
+        </button>
+        <button className="btn quiet" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function GrammarScreen({
+  grammar,
+  busy,
+  setBusy,
+  setError,
+  refreshGrammar,
+}: {
+  grammar: GrammarPoint[];
+  busy: boolean;
+  setBusy: (value: boolean) => void;
+  setError: (value: string) => void;
+  refreshGrammar: () => Promise<void>;
+}) {
+  const [name, setName] = useState("");
+  const [pattern, setPattern] = useState("");
+  const [notes, setNotes] = useState("");
+  const [example, setExample] = useState("");
+  const [editing, setEditing] = useState<GrammarPoint | null>(null);
+
+  const addGrammar = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await api.post("/api/grammar", { name, pattern, notes, example, active: true });
+      setName("");
+      setPattern("");
+      setNotes("");
+      setExample("");
+      await refreshGrammar();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not add grammar");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="stack">
+      <div>
+        <h2 className="section-title">Grammar list</h2>
+        <p className="section-copy">
+          Add grammar points you want sentences to practice. Pause any pattern to focus a session.
+        </p>
+      </div>
+
+      <div className="panel stack">
+        <label className="field">
+          Name
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. because (から)" />
+        </label>
+        <label className="field">
+          Pattern
+          <input value={pattern} onChange={(e) => setPattern(e.target.value)} placeholder="e.g. [clause] + から" />
+        </label>
+        <label className="field">
+          Notes
+          <input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional explanation" />
+        </label>
+        <label className="field">
+          Example
+          <input value={example} onChange={(e) => setExample(e.target.value)} placeholder="Optional example sentence" />
+        </label>
+        <div className="row">
+          <button className="btn primary" disabled={busy || !name.trim()} onClick={addGrammar}>
+            Add grammar
+          </button>
+          <button
+            className="btn quiet"
+            onClick={() => {
+              setName("because (から)");
+              setPattern("[clause] + から");
+              setNotes("State a reason or cause");
+              setExample("美味しいからよく食べます");
+            }}
+          >
+            Try sample: because (から)
+          </button>
+        </div>
+      </div>
+
+      {grammar.length === 0 && (
+        <div className="panel empty">
+          <p>No grammar points yet. Add one above, or load samples from the Words tab.</p>
+        </div>
+      )}
+
+      {grammar.map((point) => (
+        <article className="grammar-card" key={point.id}>
+          {editing?.id === point.id ? (
+            <GrammarEditor
+              point={editing}
+              onCancel={() => setEditing(null)}
+              onSave={async (payload) => {
+                await api.patch(`/api/grammar/${point.id}`, payload);
+                setEditing(null);
+                await refreshGrammar();
+              }}
+            />
+          ) : (
+            <>
+              <div className="spread">
+                <strong>{point.name}</strong>
+                <span className={`badge ${point.active ? "ok" : ""}`}>{point.active ? "Active" : "Paused"}</span>
+              </div>
+              <p lang="ja" className="muted">
+                {point.pattern}
+              </p>
+              {point.notes && <p>{point.notes}</p>}
+              {point.example && (
+                <p lang="ja" className="muted">
+                  {point.example}
+                </p>
+              )}
+              <div className="row">
+                <button
+                  className="btn quiet"
+                  onClick={async () => {
+                    await api.patch(`/api/grammar/${point.id}`, { active: !point.active });
+                    await refreshGrammar();
+                  }}
+                >
+                  {point.active ? "Pause" : "Activate"}
+                </button>
+                <button className="btn quiet" onClick={() => setEditing(point)}>
+                  Edit
+                </button>
+                <button
+                  className="btn quiet danger"
+                  onClick={async () => {
+                    await api.delete(`/api/grammar/${point.id}`);
+                    await refreshGrammar();
+                  }}
+                >
+                  Delete
+                </button>
+              </div>
+            </>
+          )}
+        </article>
+      ))}
+    </section>
+  );
+}
+
+function GrammarEditor({
+  point,
+  onCancel,
+  onSave,
+}: {
+  point: GrammarPoint;
+  onCancel: () => void;
+  onSave: (payload: Partial<GrammarPoint>) => Promise<void>;
+}) {
+  const [name, setName] = useState(point.name);
+  const [pattern, setPattern] = useState(point.pattern);
+  const [notes, setNotes] = useState(point.notes);
+  const [example, setExample] = useState(point.example);
+  return (
+    <div className="stack">
+      <label className="field">
+        Name
+        <input value={name} onChange={(e) => setName(e.target.value)} />
+      </label>
+      <label className="field">
+        Pattern
+        <input value={pattern} onChange={(e) => setPattern(e.target.value)} />
+      </label>
+      <label className="field">
+        Notes
+        <input value={notes} onChange={(e) => setNotes(e.target.value)} />
+      </label>
+      <label className="field">
+        Example
+        <input value={example} onChange={(e) => setExample(e.target.value)} />
+      </label>
+      <div className="row">
+        <button className="btn primary" onClick={() => onSave({ name, pattern, notes, example })}>
+          Save
+        </button>
+        <button className="btn quiet" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function SettingsScreen({
+  settings,
+  setSettings,
+  setError,
+}: {
+  settings: Settings;
+  setSettings: (value: Settings) => void;
+  setError: (value: string) => void;
+}) {
+  const save = async (patch: Partial<Settings>) => {
+    setError("");
+    try {
+      const next = await api.put<Settings>("/api/settings", patch);
+      setSettings(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save settings");
+    }
+  };
+
+  return (
+    <section className="stack">
+      <div>
+        <h2 className="section-title">Settings</h2>
+        <p className="section-copy">Study defaults and the currently configured language model.</p>
+      </div>
+
+      <div className="settings-card stack">
+        <label className="toggle">
+          Show furigana by default
+          <input
+            type="checkbox"
+            checked={settings.furigana_default}
+            onChange={(e) => save({ furigana_default: e.target.checked })}
+          />
+        </label>
+        <label className="toggle">
+          Show politeness hint by default
+          <input
+            type="checkbox"
+            checked={settings.politeness_hint_default}
+            onChange={(e) => save({ politeness_hint_default: e.target.checked })}
+          />
+        </label>
+        <label className="toggle">
+          Show grammar hint by default
+          <input
+            type="checkbox"
+            checked={settings.grammar_hint_default}
+            onChange={(e) => save({ grammar_hint_default: e.target.checked })}
+          />
+        </label>
+
+        <label className="field">
+          Direction mode
+          <select
+            value={settings.direction_mode}
+            onChange={(e) => save({ direction_mode: e.target.value as DirectionMode })}
+          >
+            <option value="alternating">Alternating</option>
+            <option value="jp_to_en">JP → EN</option>
+            <option value="en_to_jp">EN → JP</option>
+          </select>
+        </label>
+
+        <label className="field">
+          Politeness style
+          <select
+            value={settings.politeness_style}
+            onChange={(e) => save({ politeness_style: e.target.value as PolitenessStyle })}
+          >
+            <option value="mixed">Mixed</option>
+            <option value="polite">Polite</option>
+            <option value="plain">Plain</option>
+          </select>
+        </label>
+
+        <label className="field">
+          New words per sentence
+          <select
+            value={newWordRangeValue(settings.new_words_min, settings.new_words_max)}
+            onChange={(e) => save(parseNewWordRange(e.target.value))}
+          >
+            <option value="0">0 · known words only</option>
+            <option value="1">1 new word</option>
+            <option value="1-2">1–2 new words</option>
+            <option value="2">2 new words</option>
+            <option value="3">3 new words</option>
+          </select>
+        </label>
+
+        <label className="field">
+          Configured LLM model
+          <input value={settings.llm_model} readOnly />
+        </label>
+        <label className="field">
+          Optional model override
+          <input
+            defaultValue={settings.llm_model_override ?? ""}
+            placeholder="e.g. openai:gpt-4o or anthropic:claude-3-5-haiku"
+            onBlur={(e) => save({ llm_model_override: e.target.value })}
+          />
+        </label>
+        <p className="muted">
+          Effective model: {settings.effective_llm_model}. Database: {settings.database}. Swap providers by changing
+          LLM_MODEL and the matching API key.
+        </p>
+      </div>
+    </section>
+  );
+}
