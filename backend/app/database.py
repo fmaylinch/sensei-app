@@ -71,25 +71,8 @@ def get_db() -> Generator[Session, None, None]:
 
 def init_db() -> None:
     from app import models  # noqa: F401
+    from app.migrate import migrate_schema
 
     engine = get_engine()
     Base.metadata.create_all(bind=engine)
-    _ensure_generation_mode_column(engine)
-
-
-def _ensure_generation_mode_column(engine: Engine) -> None:
-    from sqlalchemy import inspect, text
-
-    inspector = inspect(engine)
-    if "app_settings" not in inspector.get_table_names():
-        return
-    columns = {column["name"] for column in inspector.get_columns("app_settings")}
-    if "generation_mode" in columns:
-        return
-    with engine.begin() as connection:
-        connection.execute(
-            text(
-                "ALTER TABLE app_settings ADD COLUMN generation_mode VARCHAR(32) "
-                "DEFAULT 'auto' NOT NULL"
-            )
-        )
+    migrate_schema(engine)

@@ -143,6 +143,8 @@ label.field {
 
 input[type="text"],
 input[type="search"],
+input[type="email"],
+input[type="password"],
 textarea,
 select {
   width: 100%;
@@ -382,8 +384,68 @@ textarea {
   font-weight: 500;
 }
 
+.auth-shell {
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px calc(24px + env(safe-area-inset-bottom));
+}
+
+.auth-card {
+  width: min(440px, 100%);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 24px 20px;
+}
+
+.auth-card h1 {
+  margin: 4px 0 8px;
+  font-family: Fraunces, "Noto Serif JP", serif;
+  font-size: 2.1rem;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+}
+
+.auth-switch {
+  margin: 0;
+  text-align: center;
+}
+
+.linkish {
+  border: 0;
+  background: transparent;
+  color: var(--vermillion-dark);
+  cursor: pointer;
+  padding: 0;
+  font-weight: 700;
+}
+
+.token-reveal,
+.token-card {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 12px;
+  background: #fffdf8;
+}
+
+.token-value {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 0.92rem;
+  background: #f7efe3;
+  border-radius: 10px;
+  padding: 10px;
+}
+
 @media (min-width: 720px) {
   .app-shell {
     padding-top: 28px;
+  }
+
+  .auth-card {
+    padding: 32px 28px;
   }
 }

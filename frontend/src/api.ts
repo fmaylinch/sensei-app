@@ -1,19 +1,4 @@
-function storedApiToken(): string {
-  try {
-    return localStorage.getItem("sensei_api_token") ?? "";
-  } catch {
-    return "";
-  }
-}
-
-export function saveApiToken(token: string) {
-  try {
-    if (token.trim()) localStorage.setItem("sensei_api_token", token.trim());
-    else localStorage.removeItem("sensei_api_token");
-  } catch {
-    /* ignore storage failures */
-  }
-}
+import { authEnabled, getAccessToken } from "./auth";
 
 function errorMessage(detail: unknown, status: number): string {
   if (typeof detail === "string" && detail) return detail;
@@ -24,25 +9,37 @@ function errorMessage(detail: unknown, status: number): string {
   return `Request failed (${status})`;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const token = storedApiToken();
+async function parseError(response: Response): Promise<never> {
+  let detail: unknown = `Request failed (${response.status})`;
+  try {
+    const body = (await response.json()) as { detail?: unknown };
+    if (body.detail) detail = body.detail;
+  } catch {
+    /* ignore non-JSON errors */
+  }
+  throw new Error(errorMessage(detail, response.status));
+}
+
+async function request<T>(path: string, init?: RequestInit, retried = false): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (!headers.has("Content-Type") && init?.body) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (authEnabled) {
+    const token = await getAccessToken(retried);
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+  }
+
   const response = await fetch(path, {
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(init?.headers ?? {}),
-    },
     ...init,
+    headers,
   });
+
+  if (response.status === 401 && authEnabled && !retried) {
+    return request<T>(path, init, true);
+  }
   if (!response.ok) {
-    let detail: unknown = `Request failed (${response.status})`;
-    try {
-      const body = (await response.json()) as { detail?: unknown };
-      if (body.detail) detail = body.detail;
-    } catch {
-      /* ignore non-JSON errors */
-    }
-    throw new Error(errorMessage(detail, response.status));
+    await parseError(response);
   }
   if (response.status === 204) {
     return undefined as T;

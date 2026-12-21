@@ -82,3 +82,20 @@ export interface QueueWriteResult {
   added: number;
   queue_count: number;
 }
+
+export interface ApiToken {
+  id: number;
+  name: string;
+  token_prefix: string;
+  created_at: string;
+  last_used_at: string | null;
+}
+
+export interface ApiTokenCreated extends ApiToken {
+  token: string;
+}
+
+export interface SessionUser {
+  email?: string | null;
+  name?: string | null;
+}

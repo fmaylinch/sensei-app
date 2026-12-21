@@ -290,6 +290,32 @@ class AgentContextOut(BaseModel):
     example_payload: dict
 
 
+class ApiTokenCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+    @field_validator("name")
+    @classmethod
+    def require_name(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("must not be empty")
+        return stripped
+
+
+class ApiTokenOut(BaseModel):
+    id: int
+    name: str
+    token_prefix: str
+    created_at: datetime
+    last_used_at: datetime | None
+
+    model_config = {"from_attributes": True}
+
+
+class ApiTokenCreated(ApiTokenOut):
+    token: str
+
+
 QUEUE_BATCH_SCHEMA = {
     "type": "object",
     "required": ["items"],
