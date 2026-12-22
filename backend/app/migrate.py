@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import ProgrammingError
 
 from app.models import LEGACY_USER_ID
 
@@ -13,9 +14,115 @@ _EXPECTED_TABLES = (*USER_TABLES, "user_api_tokens")
 # pg_advisory_lock — session locks are unsafe with Neon PgBouncer transaction pooling.
 _MIGRATION_LOCK_KEY = 874_201_336
 
+# One round-trip on one connection: NullPool cold starts must not open ~30 TLS
+# sessions just to learn the schema is already current.
+_POSTGRES_SCHEMA_NEEDS_WORK_SQL = text(
+    """
+    SELECT (
+      (
+        SELECT COUNT(*)::int
+        FROM information_schema.tables
+        WHERE table_schema = 'public'
+          AND table_name IN (
+            'words', 'grammar_points', 'practice_queue', 'app_settings', 'user_api_tokens'
+          )
+      ) < 5
+      OR NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'app_settings'
+          AND column_name = 'generation_mode'
+      )
+      OR (
+        SELECT COUNT(*)::int
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name IN ('words', 'grammar_points', 'practice_queue', 'app_settings')
+          AND column_name = 'user_id'
+          AND is_nullable = 'NO'
+          AND column_default ILIKE '%legacy%'
+      ) < 4
+      OR EXISTS (
+        SELECT 1
+        FROM pg_constraint c
+        JOIN pg_namespace n ON n.oid = c.connamespace
+        WHERE n.nspname = 'public'
+          AND c.conname IN ('uq_words_surface', 'uq_grammar_name')
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM pg_indexes
+        WHERE schemaname = 'public'
+          AND indexname IN ('uq_words_surface', 'uq_grammar_name')
+      )
+      OR (
+        SELECT COUNT(*)::int
+        FROM (
+          SELECT indexname AS name
+          FROM pg_indexes
+          WHERE schemaname = 'public'
+            AND indexname IN (
+              'uq_words_user_surface', 'uq_grammar_user_name', 'uq_app_settings_user_id'
+            )
+          UNION
+          SELECT c.conname AS name
+          FROM pg_constraint c
+          JOIN pg_namespace n ON n.oid = c.connamespace
+          WHERE n.nspname = 'public'
+            AND c.conname IN (
+              'uq_words_user_surface', 'uq_grammar_user_name', 'uq_app_settings_user_id'
+            )
+        ) required_uniques
+      ) < 3
+      OR (
+        SELECT COUNT(*)::int
+        FROM pg_indexes
+        WHERE schemaname = 'public'
+          AND indexname IN (
+            'ix_words_user_id',
+            'ix_grammar_points_user_id',
+            'ix_practice_queue_user_id',
+            'ix_app_settings_user_id'
+          )
+      ) < 4
+      OR EXISTS (SELECT 1 FROM words WHERE user_id IS NULL OR user_id = '' LIMIT 1)
+      OR EXISTS (
+        SELECT 1 FROM grammar_points WHERE user_id IS NULL OR user_id = '' LIMIT 1
+      )
+      OR EXISTS (
+        SELECT 1 FROM practice_queue WHERE user_id IS NULL OR user_id = '' LIMIT 1
+      )
+      OR EXISTS (
+        SELECT 1 FROM app_settings WHERE user_id IS NULL OR user_id = '' LIMIT 1
+      )
+      OR EXISTS (
+        SELECT 1 FROM practice_queue WHERE consumed_at IS NOT NULL LIMIT 1
+      )
+    ) AS needs_work
+    """
+)
+
 
 def _schema_needs_work(engine: Engine) -> bool:
     """Fast read-only check: True when create_all or legacy migrations are still needed."""
+    if engine.dialect.name == "postgresql":
+        return _postgres_schema_needs_work(engine)
+    return _sqlite_schema_needs_work(engine)
+
+
+def _postgres_schema_needs_work(engine: Engine) -> bool:
+    """Single-query, single-connection readiness check for NullPool / Vercel cold starts."""
+    with engine.connect() as connection:
+        try:
+            needs_work = connection.execute(_POSTGRES_SCHEMA_NEEDS_WORK_SQL).scalar_one()
+        except ProgrammingError:
+            # Missing tables/columns make the EXISTS(...) arms fail to plan — treat as needs work.
+            return True
+    return bool(needs_work)
+
+
+def _sqlite_schema_needs_work(engine: Engine) -> bool:
     inspector = inspect(engine)
     tables = set(inspector.get_table_names())
     if not set(_EXPECTED_TABLES).issubset(tables):
@@ -29,16 +136,6 @@ def _schema_needs_work(engine: Engine) -> bool:
         column_infos = {info["name"]: info for info in inspector.get_columns(table)}
         if "user_id" not in column_infos:
             return True
-        if engine.dialect.name == "postgresql":
-            user_id = column_infos["user_id"]
-            if bool(user_id.get("nullable", True)):
-                return True
-            default = user_id.get("default")
-            if default is None:
-                return True
-            normalized = str(default).lower().replace("::character varying", "").replace("'", "")
-            if LEGACY_USER_ID not in normalized:
-                return True
 
     if _unique_constraints_need_work(engine):
         return True

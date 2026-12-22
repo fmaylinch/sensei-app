@@ -14,6 +14,7 @@ from app.migrate import (
     _backfill_user_ids,
     _clear_practice_queue_consumed_at,
     _migrate_schema_unlocked,
+    _postgres_schema_needs_work,
     _schema_needs_work,
     _user_id_needs_default,
     _user_id_needs_not_null,
@@ -98,6 +99,62 @@ def test_already_migrated_schema_uses_zero_locks_and_zero_ddl(tmp_path, monkeypa
         sql.strip().upper().startswith(("ALTER ", "CREATE ", "DROP ", "UPDATE "))
         for sql in statements
     )
+
+
+def test_postgres_schema_needs_work_uses_single_query_on_one_connection() -> None:
+    """Cold-start fast path must not open dozens of NullPool TLS connections."""
+    connect_count = {"n": 0}
+    execute_count = {"n": 0}
+    connection = MagicMock()
+
+    def fake_execute(statement, *args, **kwargs):  # type: ignore[no-untyped-def]
+        execute_count["n"] += 1
+        sql = str(statement)
+        assert "information_schema" in sql.lower() or "pg_indexes" in sql.lower()
+        assert "needs_work" in sql.lower()
+        result = MagicMock()
+        result.scalar_one.return_value = False
+        return result
+
+    connection.execute.side_effect = fake_execute
+
+    @contextmanager
+    def fake_connect():
+        connect_count["n"] += 1
+        yield connection
+
+    engine = SimpleNamespace(
+        dialect=SimpleNamespace(name="postgresql"),
+        connect=fake_connect,
+    )
+
+    assert _schema_needs_work(engine) is False  # type: ignore[arg-type]
+    assert connect_count["n"] == 1
+    assert execute_count["n"] == 1
+    assert connection.execute.call_count == 1
+
+
+def test_postgres_schema_needs_work_treats_missing_relations_as_needs_work() -> None:
+    from sqlalchemy.exc import ProgrammingError
+
+    connection = MagicMock()
+    connection.execute.side_effect = ProgrammingError(
+        "SELECT …",
+        {},
+        Exception("relation \"words\" does not exist"),
+    )
+
+    @contextmanager
+    def fake_connect():
+        yield connection
+
+    engine = SimpleNamespace(
+        dialect=SimpleNamespace(name="postgresql"),
+        connect=fake_connect,
+    )
+
+    assert _postgres_schema_needs_work(engine) is True  # type: ignore[arg-type]
+    assert connection.execute.call_count == 1
 
 
 def test_consumed_at_clear_is_skipped_when_already_null(tmp_path, monkeypatch):
