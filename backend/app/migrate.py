@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 
@@ -7,9 +10,38 @@ from app.models import LEGACY_USER_ID
 
 USER_TABLES = ("words", "grammar_points", "practice_queue", "app_settings")
 
+# Arbitrary but stable key so concurrent Vercel cold starts serialize schema work.
+_MIGRATION_LOCK_KEY = 874_201_336
+
+
+@contextmanager
+def migration_lock(engine: Engine) -> Iterator[None]:
+    """Serialize Postgres schema work across concurrent serverless cold starts.
+
+    Uses a session-level advisory lock so other `engine.begin()` calls in this
+    process can proceed while other Vercel instances wait for unlock.
+    """
+    if engine.dialect.name != "postgresql":
+        yield
+        return
+
+    with engine.connect() as connection:
+        connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": _MIGRATION_LOCK_KEY})
+        connection.commit()
+        try:
+            yield
+        finally:
+            connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": _MIGRATION_LOCK_KEY})
+            connection.commit()
+
 
 def migrate_schema(engine: Engine) -> None:
     """Idempotently upgrade v1 tables to the multi-user schema."""
+    with migration_lock(engine):
+        _migrate_schema_unlocked(engine)
+
+
+def _migrate_schema_unlocked(engine: Engine) -> None:
     _ensure_generation_mode_column(engine)
     _ensure_user_id_columns(engine)
     _backfill_user_ids(engine)
@@ -17,6 +49,15 @@ def migrate_schema(engine: Engine) -> None:
     _replace_unique_constraints(engine)
     _ensure_user_id_indexes(engine)
     _clear_practice_queue_consumed_at(engine)
+
+
+def ensure_schema(engine: Engine) -> None:
+    """Create missing tables then run idempotent migrations under one lock."""
+    from app.database import Base
+
+    with migration_lock(engine):
+        Base.metadata.create_all(bind=engine)
+        _migrate_schema_unlocked(engine)
 
 
 def _table_names(engine: Engine) -> set[str]:
@@ -28,6 +69,16 @@ def _columns(engine: Engine, table: str) -> set[str]:
     if table not in inspector.get_table_names():
         return set()
     return {column["name"] for column in inspector.get_columns(table)}
+
+
+def _column_info(engine: Engine, table: str, column: str) -> dict | None:
+    inspector = inspect(engine)
+    if table not in inspector.get_table_names():
+        return None
+    for info in inspector.get_columns(table):
+        if info["name"] == column:
+            return info
+    return None
 
 
 def _ensure_generation_mode_column(engine: Engine) -> None:
@@ -65,21 +116,60 @@ def _ensure_user_id_columns(engine: Engine) -> None:
                 )
 
 
+def _needs_null_user_id_backfill(engine: Engine, table: str) -> bool:
+    with engine.connect() as connection:
+        row = connection.execute(
+            text(f"SELECT 1 FROM {table} WHERE user_id IS NULL OR user_id = '' LIMIT 1")
+        ).first()
+    return row is not None
+
+
+def _user_id_needs_not_null(engine: Engine, table: str) -> bool:
+    info = _column_info(engine, table, "user_id")
+    if info is None:
+        return False
+    return bool(info.get("nullable", True))
+
+
+def _user_id_needs_default(engine: Engine, table: str) -> bool:
+    """Return True when Postgres user_id still lacks the legacy server default."""
+    if engine.dialect.name == "sqlite":
+        return False
+    info = _column_info(engine, table, "user_id")
+    if info is None:
+        return False
+    default = info.get("default")
+    if default is None:
+        return True
+    normalized = str(default).lower().replace("::character varying", "").replace("'", "")
+    return LEGACY_USER_ID not in normalized
+
+
 def _backfill_user_ids(engine: Engine) -> None:
     dialect = engine.dialect.name
     for table in USER_TABLES:
         if table not in _table_names(engine) or "user_id" not in _columns(engine, table):
             continue
-        with engine.begin() as connection:
-            connection.execute(
-                text(
-                    f"UPDATE {table} SET user_id = :legacy "
-                    "WHERE user_id IS NULL OR user_id = ''"
-                ),
-                {"legacy": LEGACY_USER_ID},
-            )
-            if dialect != "sqlite":
+
+        if _needs_null_user_id_backfill(engine, table):
+            with engine.begin() as connection:
+                connection.execute(
+                    text(
+                        f"UPDATE {table} SET user_id = :legacy "
+                        "WHERE user_id IS NULL OR user_id = ''"
+                    ),
+                    {"legacy": LEGACY_USER_ID},
+                )
+
+        if dialect == "sqlite":
+            continue
+
+        # AccessExclusiveLock ALTERs only when the column is still nullable / missing default.
+        if _user_id_needs_not_null(engine, table):
+            with engine.begin() as connection:
                 connection.execute(text(f"ALTER TABLE {table} ALTER COLUMN user_id SET NOT NULL"))
+        if _user_id_needs_default(engine, table):
+            with engine.begin() as connection:
                 connection.execute(
                     text(f"ALTER TABLE {table} ALTER COLUMN user_id SET DEFAULT '{LEGACY_USER_ID}'")
                 )
@@ -160,6 +250,19 @@ def _unique_column_sets(engine: Engine, table: str) -> list[tuple[str, ...]]:
     return sets
 
 
+def _index_names(engine: Engine, table: str) -> set[str]:
+    inspector = inspect(engine)
+    names: set[str] = set()
+    try:
+        for index in inspector.get_indexes(table):
+            name = index.get("name")
+            if name:
+                names.add(name)
+    except NotImplementedError:
+        pass
+    return names
+
+
 def _replace_unique_constraints(engine: Engine) -> None:
     dialect = engine.dialect.name
     if dialect == "sqlite":
@@ -171,15 +274,18 @@ def _replace_unique_constraints(engine: Engine) -> None:
         ("grammar_points", "uq_grammar_name", "uq_grammar_user_name", "user_id, name"),
         ("app_settings", None, "uq_app_settings_user_id", "user_id"),
     ]
-    with engine.begin() as connection:
-        for table, old_name, new_name, columns in statements:
-            if table not in _table_names(engine):
-                continue
-            if old_name:
+    for table, old_name, new_name, columns in statements:
+        if table not in _table_names(engine):
+            continue
+        existing = _unique_constraint_names(engine, table)
+        index_names = _index_names(engine, table)
+        with engine.begin() as connection:
+            if old_name and old_name in existing:
                 connection.execute(text(f"ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {old_name}"))
-            connection.execute(
-                text(f"CREATE UNIQUE INDEX IF NOT EXISTS {new_name} ON {table} ({columns})")
-            )
+            if new_name not in existing and new_name not in index_names:
+                connection.execute(
+                    text(f"CREATE UNIQUE INDEX IF NOT EXISTS {new_name} ON {table} ({columns})")
+                )
 
 
 def _sqlite_rebuild_if_needed(engine: Engine) -> None:
@@ -350,27 +456,36 @@ def _sqlite_rebuild_settings(engine: Engine) -> None:
 
 
 def _ensure_user_id_indexes(engine: Engine) -> None:
-    with engine.begin() as connection:
-        for table in USER_TABLES:
-            if table not in _table_names(engine):
-                continue
-            connection.execute(
-                text(f"CREATE INDEX IF NOT EXISTS ix_{table}_user_id ON {table} (user_id)")
-            )
-        if "practice_queue" in _table_names(engine):
-            connection.execute(
-                text(
-                    "CREATE INDEX IF NOT EXISTS ix_practice_queue_user_id "
-                    "ON practice_queue (user_id)"
+    for table in USER_TABLES:
+        if table not in _table_names(engine):
+            continue
+        index_name = f"ix_{table}_user_id"
+        if index_name in _index_names(engine, table):
+            continue
+        with engine.begin() as connection:
+            connection.execute(text(f"CREATE INDEX IF NOT EXISTS {index_name} ON {table} (user_id)"))
+    if "practice_queue" in _table_names(engine):
+        if "ix_practice_queue_user_id" not in _index_names(engine, "practice_queue"):
+            with engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_practice_queue_user_id "
+                        "ON practice_queue (user_id)"
+                    )
                 )
-            )
 
 
 def _clear_practice_queue_consumed_at(engine: Engine) -> None:
-    """Restore previously viewed sentences into the persistent practice pool."""
+    """One-time restore of previously viewed sentences into the persistent practice pool."""
     if "practice_queue" not in _table_names(engine):
         return
     if "consumed_at" not in _columns(engine, "practice_queue"):
+        return
+    with engine.connect() as connection:
+        needs_clear = connection.execute(
+            text("SELECT 1 FROM practice_queue WHERE consumed_at IS NOT NULL LIMIT 1")
+        ).first()
+    if needs_clear is None:
         return
     with engine.begin() as connection:
         connection.execute(
