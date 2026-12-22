@@ -70,6 +70,12 @@ def get_db() -> Generator[Session, None, None]:
 
 
 def init_db() -> None:
+    """Ensure schema exists. Safe on Neon PgBouncer (transaction pooler).
+
+    Delegates to ``ensure_schema``, which uses a lock-free fast path when the
+    schema is already current and only acquires a transaction-scoped advisory
+    lock (``pg_advisory_xact_lock``) when migration work is actually needed.
+    """
     from app import models  # noqa: F401
     from app.migrate import ensure_schema
 

@@ -1,44 +1,135 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
-
 from sqlalchemy import inspect, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 
 from app.models import LEGACY_USER_ID
 
 USER_TABLES = ("words", "grammar_points", "practice_queue", "app_settings")
+_EXPECTED_TABLES = (*USER_TABLES, "user_api_tokens")
 
 # Arbitrary but stable key so concurrent Vercel cold starts serialize schema work.
+# Must use pg_advisory_xact_lock (transaction-scoped), never session-level
+# pg_advisory_lock — session locks are unsafe with Neon PgBouncer transaction pooling.
 _MIGRATION_LOCK_KEY = 874_201_336
 
 
-@contextmanager
-def migration_lock(engine: Engine) -> Iterator[None]:
-    """Serialize Postgres schema work across concurrent serverless cold starts.
+def _schema_needs_work(engine: Engine) -> bool:
+    """Fast read-only check: True when create_all or legacy migrations are still needed."""
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    if not set(_EXPECTED_TABLES).issubset(tables):
+        return True
 
-    Uses a session-level advisory lock so other `engine.begin()` calls in this
-    process can proceed while other Vercel instances wait for unlock.
-    """
-    if engine.dialect.name != "postgresql":
-        yield
-        return
+    app_columns = {column["name"] for column in inspector.get_columns("app_settings")}
+    if "generation_mode" not in app_columns:
+        return True
 
+    for table in USER_TABLES:
+        column_infos = {info["name"]: info for info in inspector.get_columns(table)}
+        if "user_id" not in column_infos:
+            return True
+        if engine.dialect.name == "postgresql":
+            user_id = column_infos["user_id"]
+            if bool(user_id.get("nullable", True)):
+                return True
+            default = user_id.get("default")
+            if default is None:
+                return True
+            normalized = str(default).lower().replace("::character varying", "").replace("'", "")
+            if LEGACY_USER_ID not in normalized:
+                return True
+
+    if _unique_constraints_need_work(engine):
+        return True
+
+    for table in USER_TABLES:
+        if f"ix_{table}_user_id" not in _index_names(engine, table):
+            return True
+
+    for table in USER_TABLES:
+        if _needs_null_user_id_backfill(engine, table):
+            return True
+
+    if _needs_consumed_at_clear(engine):
+        return True
+
+    return False
+
+
+def _unique_constraints_need_work(engine: Engine) -> bool:
+    if engine.dialect.name == "sqlite":
+        return _sqlite_uniques_need_rebuild(engine)
+
+    statements = [
+        ("words", "uq_words_surface", "uq_words_user_surface"),
+        ("grammar_points", "uq_grammar_name", "uq_grammar_user_name"),
+        ("app_settings", None, "uq_app_settings_user_id"),
+    ]
+    for table, old_name, new_name in statements:
+        if table not in _table_names(engine):
+            continue
+        existing = _unique_constraint_names(engine, table)
+        index_names = _index_names(engine, table)
+        if old_name and old_name in existing:
+            return True
+        if new_name not in existing and new_name not in index_names:
+            return True
+    return False
+
+
+def _sqlite_uniques_need_rebuild(engine: Engine) -> bool:
+    tables = _table_names(engine)
+    if "words" in tables:
+        words_uniques = _unique_column_sets(engine, "words")
+        if ("surface",) in words_uniques or ("user_id", "surface") not in words_uniques:
+            return True
+    if "grammar_points" in tables:
+        grammar_uniques = _unique_column_sets(engine, "grammar_points")
+        if ("name",) in grammar_uniques or ("user_id", "name") not in grammar_uniques:
+            return True
+    if "app_settings" in tables:
+        settings_uniques = _unique_column_sets(engine, "app_settings")
+        if ("user_id",) not in settings_uniques:
+            return True
+    return False
+
+
+def _needs_consumed_at_clear(engine: Engine) -> bool:
+    if "practice_queue" not in _table_names(engine):
+        return False
+    if "consumed_at" not in _columns(engine, "practice_queue"):
+        return False
     with engine.connect() as connection:
-        connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": _MIGRATION_LOCK_KEY})
-        connection.commit()
-        try:
-            yield
-        finally:
-            connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": _MIGRATION_LOCK_KEY})
-            connection.commit()
+        row = connection.execute(
+            text("SELECT 1 FROM practice_queue WHERE consumed_at IS NOT NULL LIMIT 1")
+        ).first()
+    return row is not None
+
+
+def _run_with_postgres_xact_lock(engine: Engine, work) -> None:
+    """Serialize schema work with a transaction-scoped advisory lock (PgBouncer-safe)."""
+    with engine.begin() as connection:
+        connection.execute(
+            text("SELECT pg_advisory_xact_lock(:key)"),
+            {"key": _MIGRATION_LOCK_KEY},
+        )
+        # Another cold-start worker may have finished while we waited.
+        if not _schema_needs_work(engine):
+            return
+        work(connection)
 
 
 def migrate_schema(engine: Engine) -> None:
     """Idempotently upgrade v1 tables to the multi-user schema."""
-    with migration_lock(engine):
-        _migrate_schema_unlocked(engine)
+    if not _schema_needs_work(engine):
+        return
+
+    if engine.dialect.name == "postgresql":
+        _run_with_postgres_xact_lock(engine, lambda _connection: _migrate_schema_unlocked(engine))
+        return
+
+    _migrate_schema_unlocked(engine)
 
 
 def _migrate_schema_unlocked(engine: Engine) -> None:
@@ -52,12 +143,26 @@ def _migrate_schema_unlocked(engine: Engine) -> None:
 
 
 def ensure_schema(engine: Engine) -> None:
-    """Create missing tables then run idempotent migrations under one lock."""
+    """Create missing tables then run idempotent migrations when needed.
+
+    Normal cold starts take the lock-free fast path when the schema is already
+    current (zero locks, zero DDL). Only first-boot / legacy upgrades acquire a
+    Postgres transaction-scoped advisory lock.
+    """
     from app.database import Base
 
-    with migration_lock(engine):
+    if not _schema_needs_work(engine):
+        return
+
+    def _apply(_connection: Connection | None = None) -> None:
         Base.metadata.create_all(bind=engine)
         _migrate_schema_unlocked(engine)
+
+    if engine.dialect.name == "postgresql":
+        _run_with_postgres_xact_lock(engine, _apply)
+        return
+
+    _apply()
 
 
 def _table_names(engine: Engine) -> set[str]:
@@ -477,15 +582,7 @@ def _ensure_user_id_indexes(engine: Engine) -> None:
 
 def _clear_practice_queue_consumed_at(engine: Engine) -> None:
     """One-time restore of previously viewed sentences into the persistent practice pool."""
-    if "practice_queue" not in _table_names(engine):
-        return
-    if "consumed_at" not in _columns(engine, "practice_queue"):
-        return
-    with engine.connect() as connection:
-        needs_clear = connection.execute(
-            text("SELECT 1 FROM practice_queue WHERE consumed_at IS NOT NULL LIMIT 1")
-        ).first()
-    if needs_clear is None:
+    if not _needs_consumed_at_clear(engine):
         return
     with engine.begin() as connection:
         connection.execute(
