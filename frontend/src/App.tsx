@@ -455,7 +455,7 @@ function PracticeScreen({
                       ? "Type your English translation…"
                       : "Type your Japanese translation…"
                   }
-                  rows={3}
+                  rows={2}
                   lang={card.direction === "en_to_jp" ? "ja" : "en"}
                   autoComplete="off"
                   autoCorrect="off"
@@ -464,14 +464,28 @@ function PracticeScreen({
                 <span className="caption answer-hint">Optional · ⌘/Ctrl+Enter to reveal</span>
               </label>
 
+              <div className="practice-actions">
+                <div className="spread">
+                  <button className="btn primary" onClick={() => setRevealed(!revealed)}>
+                    {revealed ? "Hide translation" : "Reveal translation"}
+                  </button>
+                  <button className="btn quiet" disabled={busy} onClick={loadNext}>
+                    {busy ? "Writing…" : "Next sentence"}
+                  </button>
+                </div>
+                <div className="practice-secondary">
+                  <button
+                    className={`btn quiet ${copiedFeedback ? "copied" : ""}`}
+                    disabled={busy}
+                    onClick={copyFeedbackPrompt}
+                  >
+                    {copiedFeedback ? "Copied!" : "Copy for LLM"}
+                  </button>
+                </div>
+              </div>
+
               {revealed && (
                 <div className="reveal">
-                  {answerAttempt.trim() && (
-                    <div className="your-attempt">
-                      <span className="caption">Your attempt</span>
-                      <p lang={card.direction === "en_to_jp" ? "ja" : undefined}>{answerAttempt.trim()}</p>
-                    </div>
-                  )}
                   <span className="caption">
                     {card.direction === "jp_to_en" ? "Reference translation" : "Reference Japanese"}
                   </span>
@@ -531,29 +545,10 @@ function PracticeScreen({
                 </div>
               )}
 
-              <div className="practice-actions">
-                <div className="spread">
-                  <button className="btn primary" onClick={() => setRevealed(!revealed)}>
-                    {revealed ? "Hide translation" : "Reveal translation"}
-                  </button>
-                  <button className="btn quiet" disabled={busy} onClick={loadNext}>
-                    {busy ? "Writing…" : "Next sentence"}
-                  </button>
-                </div>
-                <div className="practice-secondary">
-                  <button
-                    className={`btn quiet ${copiedFeedback ? "copied" : ""}`}
-                    disabled={busy}
-                    onClick={copyFeedbackPrompt}
-                  >
-                    {copiedFeedback ? "Copied!" : "Copy for LLM"}
-                  </button>
-                </div>
-                <div className="practice-danger">
-                  <button className="btn quiet danger" disabled={busy} onClick={deleteCurrentSentence}>
-                    Delete sentence
-                  </button>
-                </div>
+              <div className="practice-danger">
+                <button className="btn quiet danger" disabled={busy} onClick={deleteCurrentSentence}>
+                  Delete sentence
+                </button>
               </div>
             </>
           )}

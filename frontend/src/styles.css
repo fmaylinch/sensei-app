@@ -314,7 +314,7 @@ textarea {
 }
 
 .answer-field textarea {
-  min-height: 76px;
+  min-height: 64px;
   font-size: 1.05rem;
   line-height: 1.45;
 }
@@ -325,26 +325,10 @@ textarea {
   font-size: 0.78rem;
 }
 
-.your-attempt {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding-bottom: 8px;
-  border-bottom: 1px dashed var(--line);
-  margin-bottom: 4px;
-}
-
-.your-attempt p {
-  margin: 0;
-  font-size: 1.05rem;
-  line-height: 1.45;
-  white-space: pre-wrap;
-}
-
 .practice-actions {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .practice-secondary {
@@ -361,7 +345,7 @@ textarea {
 }
 
 .practice-danger {
-  margin-top: 2px;
+  margin-top: 4px;
   padding-top: 14px;
   border-top: 1px solid var(--line);
   display: flex;
