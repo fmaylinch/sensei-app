@@ -289,11 +289,16 @@ function PracticeScreen({
     return () => window.clearTimeout(timer);
   }, [copiedFeedback]);
 
-  const loadNext = async () => {
+  const loadNext = async (excludeId?: number | null) => {
     setBusy(true);
     setError("");
     try {
-      const next = await api.post<PracticeCard>("/api/practice/next");
+      const exclude = excludeId ?? (card ? queueItemIdFromCard(card) : null);
+      const path =
+        exclude !== null
+          ? `/api/practice/next?exclude_id=${exclude}`
+          : "/api/practice/next";
+      const next = await api.post<PracticeCard>(path);
       setCard(next);
       setRevealed(false);
       setSelected(null);
@@ -370,7 +375,9 @@ function PracticeScreen({
       </div>
 
       {settings && settings.queue_count > 0 && (
-        <div className="badge accent">{settings.queue_count} queued sentence{settings.queue_count === 1 ? "" : "s"}</div>
+        <div className="badge accent">
+          {settings.queue_count} sentence{settings.queue_count === 1 ? "" : "s"} in pool
+        </div>
       )}
       {!card &&
         settings &&
@@ -378,7 +385,7 @@ function PracticeScreen({
         (settings.generation_mode === "queue_only" || !settings.llm_configured) && (
           <div className="panel empty stack">
             <p>
-              The practice queue is empty
+              The practice pool is empty
               {settings.generation_mode === "queue_only" ? "" : " and no LLM API key is configured"}.
               Import a JSON batch or copy the agent prompt to generate sentences elsewhere.
             </p>
@@ -413,7 +420,7 @@ function PracticeScreen({
           {!card ? (
             <div className="empty stack">
               <p>Ready when you are. The next sentence will favor words you have not practiced recently.</p>
-              <button className="btn primary" disabled={busy} onClick={loadNext}>
+              <button className="btn primary" disabled={busy} onClick={() => loadNext()}>
                 {busy ? "Writing a sentence…" : "Start practice"}
               </button>
             </div>
@@ -469,7 +476,7 @@ function PracticeScreen({
                   <button className="btn primary" onClick={() => setRevealed(!revealed)}>
                     {revealed ? "Hide translation" : "Reveal translation"}
                   </button>
-                  <button className="btn quiet" disabled={busy} onClick={loadNext}>
+                  <button className="btn quiet" disabled={busy} onClick={() => loadNext()}>
                     {busy ? "Writing…" : "Next sentence"}
                   </button>
                 </div>
@@ -1007,8 +1014,8 @@ function SettingsScreen({
             value={settings.generation_mode}
             onChange={(e) => save({ generation_mode: e.target.value as GenerationMode })}
           >
-            <option value="auto">Auto · queue first, then live API</option>
-            <option value="queue_only">Queue only</option>
+            <option value="auto">Auto · pool first, then live API</option>
+            <option value="queue_only">Pool only</option>
             <option value="live_api">Live API only</option>
           </select>
         </label>
@@ -1065,7 +1072,7 @@ function SettingsScreen({
         </label>
         <p className="muted">
           Effective model: {settings.effective_llm_model}. Database: {settings.database}. LLM configured:{" "}
-          {settings.llm_configured ? "yes" : "no"}. Queue: {settings.queue_count}. Swap providers by changing LLM_MODEL
+          {settings.llm_configured ? "yes" : "no"}. Pool: {settings.queue_count}. Swap providers by changing LLM_MODEL
           and the matching API key.
         </p>
         <ImportBatchPanel setError={setError} refreshSettings={refreshSettings} />
@@ -1184,7 +1191,7 @@ function AgentTokensPanel({ setError }: { setError: (value: string) => void }) {
     <div className="settings-card stack">
       <h3 className="section-title">Agent API Tokens</h3>
       <p className="section-copy">
-        Generate a personal token so an external agent can read your study context and queue sentences. The raw token is
+        Generate a personal token so an external agent can read your study context and add sentences to your pool. The raw token is
         shown only once.
       </p>
       <label className="field">
@@ -1284,7 +1291,7 @@ function ImportBatchPanel({
       const parsed = JSON.parse(payload) as unknown;
       const body = Array.isArray(parsed) ? { items: parsed } : parsed;
       const result = await api.post<QueueWriteResult>("/api/practice/queue", body);
-      setMessage(`Imported ${result.added} sentence${result.added === 1 ? "" : "s"}. Queue: ${result.queue_count}.`);
+      setMessage(`Imported ${result.added} sentence${result.added === 1 ? "" : "s"}. Pool: ${result.queue_count}.`);
       setPayload("");
       await refreshSettings();
     } catch (err) {
@@ -1313,7 +1320,7 @@ function ImportBatchPanel({
             />
           </label>
           <button className="btn primary" disabled={!payload.trim()} onClick={importBatch}>
-            Add batch to queue
+            Add batch to pool
           </button>
         </div>
       )}

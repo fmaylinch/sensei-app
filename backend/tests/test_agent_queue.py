@@ -124,8 +124,9 @@ def test_delete_single_queue_item_removes_row_and_skips_it(client):
     assert card.status_code == 200
     assert card.json()["id"] == f"queue-{second_id}"
     assert card.json()["japanese"] == second["japanese"]
+    # Serving does not remove the sentence from the pool.
+    assert client.get("/api/practice/queue").json()["queue_count"] == 1
 
-    # Consumed rows can still be hard-deleted so a practice card can be removed permanently.
     removed = client.delete(f"/api/practice/queue/{second_id}")
     assert removed.status_code == 200
     assert removed.json()["queue_count"] == 0
@@ -154,7 +155,7 @@ def test_context_sorts_least_recently_practiced_first(client):
     assert vocab[1]["practice_count"] == 1
 
 
-def test_queue_consumption_updates_word_counts(client, fake_llm):
+def test_pool_serve_does_not_consume_and_updates_word_counts(client, fake_llm):
     client.post("/api/seed")
     words = {word["surface"]: word for word in client.get("/api/words").json()}
     item = {
@@ -175,10 +176,83 @@ def test_queue_consumption_updates_word_counts(client, fake_llm):
     updated = {word["surface"]: word for word in client.get("/api/words").json()}
     assert updated["友達"]["practice_count"] == 1
     assert updated["聞く"]["practice_count"] == 1
-    assert client.get("/api/practice/queue").json()["queue_count"] == 0
+    listed = client.get("/api/practice/queue").json()
+    assert listed["queue_count"] == 1
+    assert listed["items"][0]["consumed_at"] is None
+    assert client.get("/api/settings").json()["queue_count"] == 1
+
+    again = client.post("/api/practice/next")
+    assert again.status_code == 200
+    assert again.json()["japanese"] == SAMPLE_ITEM["japanese"]
+    assert client.get("/api/practice/queue").json()["queue_count"] == 1
+    assert fake_llm.generated_calls == []
 
 
-def test_generation_mode_auto_prefers_queue_then_live(client, fake_llm):
+def test_pool_random_exclude_id_avoids_immediate_repeat(client):
+    first = {**SAMPLE_ITEM, "japanese": "今日は暑いです。", "english": "It is hot today."}
+    second = {**SAMPLE_ITEM, "japanese": "明日は寒いです。", "english": "It will be cold tomorrow."}
+    client.post("/api/practice/queue", json={"items": [first, second]})
+    client.put("/api/settings", json={"generation_mode": "queue_only"})
+    items = client.get("/api/practice/queue").json()["items"]
+    first_id = items[0]["id"]
+    second_id = items[1]["id"]
+    pool_ids = {first_id, second_id}
+
+    seen = set()
+    for _ in range(20):
+        card = client.post(f"/api/practice/next?exclude_id={first_id}")
+        assert card.status_code == 200
+        card_id = int(card.json()["id"].removeprefix("queue-"))
+        assert card_id != first_id
+        assert card_id in pool_ids
+        seen.add(card_id)
+    assert seen == {second_id}
+
+    for _ in range(20):
+        card = client.post(f"/api/practice/next?exclude_id={second_id}")
+        assert card.status_code == 200
+        card_id = int(card.json()["id"].removeprefix("queue-"))
+        assert card_id == first_id
+
+    assert client.get("/api/practice/queue").json()["queue_count"] == 2
+
+
+def test_single_item_pool_can_repeat_with_exclude_id(client):
+    client.post("/api/practice/queue", json={"items": [SAMPLE_ITEM]})
+    client.put("/api/settings", json={"generation_mode": "queue_only"})
+    item_id = client.get("/api/practice/queue").json()["items"][0]["id"]
+
+    first = client.post("/api/practice/next")
+    assert first.status_code == 200
+    assert first.json()["id"] == f"queue-{item_id}"
+
+    again = client.post(f"/api/practice/next?exclude_id={item_id}")
+    assert again.status_code == 200
+    assert again.json()["id"] == f"queue-{item_id}"
+    assert client.get("/api/practice/queue").json()["queue_count"] == 1
+
+
+def test_delete_permanently_removes_from_pool_and_advances(client):
+    first = {**SAMPLE_ITEM, "japanese": "今日は暑いです。", "english": "It is hot today."}
+    second = {**SAMPLE_ITEM, "japanese": "明日は寒いです。", "english": "It will be cold tomorrow."}
+    client.post("/api/practice/queue", json={"items": [first, second]})
+    client.put("/api/settings", json={"generation_mode": "queue_only"})
+    items = client.get("/api/practice/queue").json()["items"]
+    first_id = items[0]["id"]
+    second_id = items[1]["id"]
+
+    client.post("/api/practice/next")
+    deleted = client.delete(f"/api/practice/queue/{first_id}")
+    assert deleted.status_code == 200
+    assert deleted.json()["queue_count"] == 1
+
+    card = client.post(f"/api/practice/next?exclude_id={first_id}")
+    assert card.status_code == 200
+    assert card.json()["id"] == f"queue-{second_id}"
+    assert client.get("/api/practice/queue").json()["queue_count"] == 1
+
+
+def test_generation_mode_auto_prefers_pool_then_live(client, fake_llm):
     client.post("/api/seed")
     client.put("/api/settings", json={"generation_mode": "auto"})
     client.post("/api/practice/queue", json={"items": [SAMPLE_ITEM]})
@@ -187,6 +261,14 @@ def test_generation_mode_auto_prefers_queue_then_live(client, fake_llm):
     assert queued["japanese"] == SAMPLE_ITEM["japanese"]
     assert fake_llm.generated_calls == []
 
+    # Pool sentences persist, so another /next still serves the pool.
+    again = client.post("/api/practice/next")
+    assert again.status_code == 200
+    assert again.json()["japanese"] == SAMPLE_ITEM["japanese"]
+    assert fake_llm.generated_calls == []
+
+    item_id = client.get("/api/practice/queue").json()["items"][0]["id"]
+    client.delete(f"/api/practice/queue/{item_id}")
     live = client.post("/api/practice/next")
     assert live.status_code == 200
     assert fake_llm.generated_calls
@@ -222,4 +304,4 @@ def test_auto_without_key_or_queue_returns_structured_message(client, monkeypatc
     assert response.status_code == 409
     detail = response.json()["detail"]
     assert detail["code"] == "queue_empty"
-    assert "queue is empty" in detail["message"]
+    assert "pool is empty" in detail["message"]
