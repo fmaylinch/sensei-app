@@ -462,7 +462,7 @@ function PracticeScreen({
             <div className="empty stack">
               <p>Ready when you are. The next sentence will favor words you have not practiced recently.</p>
               <button className="btn primary" disabled={busy} onClick={() => loadNext()}>
-                {busy ? "Writing a sentence…" : "Start practice"}
+                {busy ? "Loading…" : "Start practice"}
               </button>
             </div>
           ) : (
@@ -518,7 +518,7 @@ function PracticeScreen({
                     {revealed ? "Hide translation" : "Reveal translation"}
                   </button>
                   <button className="btn quiet" disabled={busy} onClick={() => loadNext()}>
-                    {busy ? "Writing…" : "Next sentence"}
+                    {busy ? "Loading…" : "Next sentence"}
                   </button>
                 </div>
                 <div className="practice-secondary">
