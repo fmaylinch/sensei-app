@@ -114,6 +114,8 @@ function AuthenticatedApp() {
   return <SenseiApp user={user} onSignOut={signOut} />;
 }
 
+type BootState = "loading" | "ready" | "error";
+
 function SenseiApp({
   user,
   onSignOut,
@@ -126,6 +128,8 @@ function SenseiApp({
   const [grammar, setGrammar] = useState<GrammarPoint[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [error, setError] = useState<string>("");
+  const [bootState, setBootState] = useState<BootState>("loading");
+  const [bootNonce, setBootNonce] = useState(0);
   const [busy, setBusy] = useState(false);
   const [practiceCard, setPracticeCard] = useState<PracticeCard | null>(null);
   const [practiceRevealed, setPracticeRevealed] = useState(false);
@@ -146,13 +150,41 @@ function SenseiApp({
   }, []);
 
   useEffect(() => {
-    Promise.all([refreshWords(), refreshGrammar(), refreshSettings()]).catch((err: Error) =>
-      setError(err.message)
-    );
-  }, [refreshGrammar, refreshSettings, refreshWords]);
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const loadBootstrap = async (attempt: number) => {
+      setBootState("loading");
+      setError("");
+      try {
+        await Promise.all([refreshWords(), refreshGrammar(), refreshSettings()]);
+        if (!cancelled) {
+          setBootState("ready");
+        }
+      } catch (err) {
+        if (cancelled) return;
+        // One brief automatic retry covers transient Vercel cold-start failures.
+        if (attempt === 0) {
+          retryTimer = setTimeout(() => {
+            void loadBootstrap(1);
+          }, 750);
+          return;
+        }
+        setError(err instanceof Error ? err.message : "Could not load your data");
+        setBootState("error");
+      }
+    };
+
+    void loadBootstrap(0);
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, [bootNonce, refreshGrammar, refreshSettings, refreshWords]);
 
   const knownSurfaces = useMemo(() => new Set(words.map((word) => word.surface)), [words]);
   const activeGrammarCount = grammar.filter((point) => point.active).length;
+  const dataReady = bootState === "ready";
 
   return (
     <div className="app-shell">
@@ -163,9 +195,25 @@ function SenseiApp({
         </div>
       </header>
 
-      {error && <div className="banner">{error}</div>}
+      {error && bootState !== "error" && <div className="banner">{error}</div>}
 
-      {tab === "practice" && (
+      {bootState === "loading" && (
+        <div className="panel empty stack">
+          <p>Loading your vocabulary…</p>
+        </div>
+      )}
+
+      {bootState === "error" && (
+        <div className="panel empty stack">
+          <p>Could not load your words and settings.</p>
+          <p className="muted">{error || "Please try again."}</p>
+          <button className="btn primary" onClick={() => setBootNonce((value) => value + 1)}>
+            Retry
+          </button>
+        </div>
+      )}
+
+      {dataReady && tab === "practice" && (
         <PracticeScreen
           words={words}
           knownSurfaces={knownSurfaces}
@@ -186,7 +234,7 @@ function SenseiApp({
           refreshSettings={refreshSettings}
         />
       )}
-      {tab === "words" && (
+      {dataReady && tab === "words" && (
         <WordsScreen
           words={words}
           busy={busy}
@@ -196,7 +244,7 @@ function SenseiApp({
           refreshGrammar={refreshGrammar}
         />
       )}
-      {tab === "grammar" && (
+      {dataReady && tab === "grammar" && (
         <GrammarScreen
           grammar={grammar}
           busy={busy}
@@ -205,7 +253,7 @@ function SenseiApp({
           refreshGrammar={refreshGrammar}
         />
       )}
-      {tab === "settings" && settings && (
+      {dataReady && tab === "settings" && settings && (
         <SettingsScreen
           settings={settings}
           setSettings={setSettings}
@@ -222,10 +270,13 @@ function SenseiApp({
             key={item.id}
             className={tab === item.id ? "active" : ""}
             onClick={() => setTab(item.id)}
+            disabled={!dataReady}
           >
             {item.label}
-            {item.id === "words" && <small>{words.length}</small>}
-            {item.id === "grammar" && <small>{activeGrammarCount} active</small>}
+            {item.id === "words" && <small>{dataReady ? words.length : "—"}</small>}
+            {item.id === "grammar" && (
+              <small>{dataReady ? `${activeGrammarCount} active` : "—"}</small>
+            )}
           </button>
         ))}
       </nav>
