@@ -51,29 +51,29 @@ select {
   max-width: 520px;
   margin: 0 auto;
   min-height: 100dvh;
-  padding: 18px 16px calc(var(--nav-h) + 36px);
+  padding: 12px 16px calc(var(--nav-h) + 36px);
 }
 
 .brand {
   display: flex;
   justify-content: space-between;
-  align-items: flex-end;
-  gap: 12px;
-  margin-bottom: 16px;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
 }
 
 .brand h1 {
   margin: 0;
   font-family: Fraunces, "Noto Serif JP", serif;
-  font-size: 2rem;
+  font-size: 1.85rem;
   font-weight: 650;
   letter-spacing: -0.03em;
+  line-height: 1.1;
 }
 
-.brand p {
-  margin: 4px 0 0;
-  color: var(--ink-soft);
-  font-size: 0.95rem;
+.brand-badge {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .panel,
@@ -207,6 +207,52 @@ textarea {
   width: 18px;
   height: 18px;
   accent-color: var(--vermillion);
+}
+
+.practice-screen {
+  gap: 10px;
+}
+
+.toggle-chips {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  width: 100%;
+}
+
+.toggle-chip {
+  flex: 1 1 0;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 40px;
+  padding: 7px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fffdf8;
+  color: var(--ink-soft);
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+
+.toggle-chip input {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  margin: 0;
+  accent-color: var(--vermillion);
+}
+
+.toggle-chip.active {
+  border-color: #e0b4a4;
+  background: #f8e6de;
+  color: var(--vermillion-dark);
 }
 
 .sentence-card {

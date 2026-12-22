@@ -189,10 +189,12 @@ function SenseiApp({
   return (
     <div className="app-shell">
       <header className="brand">
-        <div>
-          <h1>Sensei</h1>
-          <p>Japanese sentences from the words you already know.</p>
-        </div>
+        <h1>Sensei</h1>
+        {tab === "practice" && settings && settings.queue_count > 0 && (
+          <div className="badge accent brand-badge">
+            {settings.queue_count} sentence{settings.queue_count === 1 ? "" : "s"} in pool
+          </div>
+        )}
       </header>
 
       {error && bootState !== "error" && <div className="banner">{error}</div>}
@@ -417,19 +419,7 @@ function PracticeScreen({
     card && (card.direction === "jp_to_en" || revealed);
 
   return (
-    <section className="stack">
-      <div>
-        <h2 className="section-title">Practice</h2>
-        <p className="section-copy">
-          Sentences stay in one uninterrupted Japanese text block so iPhone Speak Selection can read them cleanly.
-        </p>
-      </div>
-
-      {settings && settings.queue_count > 0 && (
-        <div className="badge accent">
-          {settings.queue_count} sentence{settings.queue_count === 1 ? "" : "s"} in pool
-        </div>
-      )}
+    <section className="stack practice-screen">
       {!card &&
         settings &&
         settings.queue_count === 0 &&
@@ -444,18 +434,18 @@ function PracticeScreen({
           </div>
         )}
 
-      <div className="stack">
-        <label className="toggle">
-          Furigana
+      <div className="toggle-chips" role="group" aria-label="Practice display options">
+        <label className={`toggle-chip${showFurigana ? " active" : ""}`}>
           <input type="checkbox" checked={showFurigana} onChange={(e) => setShowFurigana(e.target.checked)} />
+          Furigana
         </label>
-        <label className="toggle">
-          Politeness hint
+        <label className={`toggle-chip${showPoliteness ? " active" : ""}`}>
           <input type="checkbox" checked={showPoliteness} onChange={(e) => setShowPoliteness(e.target.checked)} />
+          Politeness
         </label>
-        <label className="toggle">
-          Grammar hint
+        <label className={`toggle-chip${showGrammarHint ? " active" : ""}`}>
           <input type="checkbox" checked={showGrammarHint} onChange={(e) => setShowGrammarHint(e.target.checked)} />
+          Grammar
         </label>
       </div>
 
