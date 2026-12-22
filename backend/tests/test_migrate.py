@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -13,10 +14,10 @@ from app.migrate import (
     _backfill_user_ids,
     _clear_practice_queue_consumed_at,
     _migrate_schema_unlocked,
+    _schema_needs_work,
     _user_id_needs_default,
     _user_id_needs_not_null,
     ensure_schema,
-    migration_lock,
     migrate_schema,
 )
 
@@ -26,6 +27,16 @@ def _disable_auth_env(monkeypatch) -> None:
     monkeypatch.delenv("NEON_AUTH_BASE_URL", raising=False)
     monkeypatch.delenv("SENSEI_API_TOKEN", raising=False)
     get_settings.cache_clear()
+
+
+def test_source_never_uses_session_advisory_locks() -> None:
+    migrate_source = Path(__file__).resolve().parents[1] / "app" / "migrate.py"
+    database_source = Path(__file__).resolve().parents[1] / "app" / "database.py"
+    combined = migrate_source.read_text() + database_source.read_text()
+    # Ban the session-level lock SQL; comments may mention the name for clarity.
+    assert "SELECT pg_advisory_lock" not in combined
+    assert "pg_advisory_unlock" not in combined
+    assert "pg_advisory_xact_lock" in migrate_source.read_text()
 
 
 def test_second_init_db_issues_no_ddl(tmp_path, monkeypatch):
@@ -54,6 +65,39 @@ def test_second_init_db_issues_no_ddl(tmp_path, monkeypatch):
         event.remove(engine, "before_cursor_execute", before_cursor_execute)
 
     assert ddl_statements == []
+    assert _schema_needs_work(engine) is False
+
+
+def test_already_migrated_schema_uses_zero_locks_and_zero_ddl(tmp_path, monkeypatch):
+    from sqlalchemy import event
+
+    db_url = f"sqlite:///{tmp_path / 'ready.db'}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    _disable_auth_env(monkeypatch)
+    configure_database(db_url)
+    init_db()
+
+    engine = get_engine()
+    statements: list[str] = []
+
+    def before_cursor_execute(  # type: ignore[no-untyped-def]
+        _conn, _cursor, statement, _parameters, _context, _executemany
+    ) -> None:
+        statements.append(str(statement))
+
+    event.listen(engine, "before_cursor_execute", before_cursor_execute)
+    try:
+        ensure_schema(engine)
+        migrate_schema(engine)
+    finally:
+        event.remove(engine, "before_cursor_execute", before_cursor_execute)
+
+    joined = "\n".join(statements).lower()
+    assert "pg_advisory" not in joined
+    assert not any(
+        sql.strip().upper().startswith(("ALTER ", "CREATE ", "DROP ", "UPDATE "))
+        for sql in statements
+    )
 
 
 def test_consumed_at_clear_is_skipped_when_already_null(tmp_path, monkeypatch):
@@ -212,18 +256,53 @@ def test_user_id_nullability_helpers_on_sqlite(tmp_path, monkeypatch):
     assert _user_id_needs_default(engine, "words") is False
 
 
-def test_migration_lock_is_noop_for_sqlite(tmp_path, monkeypatch):
-    db_url = f"sqlite:///{tmp_path / 'lock.db'}"
-    monkeypatch.setenv("DATABASE_URL", db_url)
-    _disable_auth_env(monkeypatch)
-    configure_database(db_url)
-    engine = get_engine()
+def test_ensure_schema_postgres_uses_xact_lock_inside_transaction(monkeypatch):
+    executed: list[str] = []
+    connection = MagicMock()
+    begin_entered = {"count": 0}
 
-    with migration_lock(engine):
-        pass
+    def fake_execute(statement, *args, **kwargs):  # type: ignore[no-untyped-def]
+        executed.append(str(statement))
+        return MagicMock()
+
+    connection.execute.side_effect = fake_execute
+
+    @contextmanager
+    def fake_begin():
+        begin_entered["count"] += 1
+        yield connection
+
+    engine = SimpleNamespace(
+        dialect=SimpleNamespace(name="postgresql"),
+        begin=fake_begin,
+    )
+
+    create_all = MagicMock()
+    monkeypatch.setattr("app.database.Base.metadata.create_all", create_all)
+    migrate = MagicMock()
+    monkeypatch.setattr("app.migrate._migrate_schema_unlocked", migrate)
+
+    # First check returns True; re-check inside the locked transaction also True.
+    calls = {"n": 0}
+
+    def needs_work(_engine) -> bool:
+        calls["n"] += 1
+        return True
+
+    monkeypatch.setattr("app.migrate._schema_needs_work", needs_work)
+
+    ensure_schema(engine)  # type: ignore[arg-type]
+
+    assert begin_entered["count"] == 1
+    assert any("pg_advisory_xact_lock" in sql for sql in executed)
+    assert not any("pg_advisory_unlock" in sql for sql in executed)
+    assert all("pg_advisory_lock(" not in sql for sql in executed)
+    create_all.assert_called_once()
+    migrate.assert_called_once()
+    assert calls["n"] >= 2  # pre-check + re-check after lock
 
 
-def test_migration_lock_uses_postgres_advisory_lock(monkeypatch):
+def test_ensure_schema_postgres_skips_work_after_lock_if_peer_finished(monkeypatch):
     executed: list[str] = []
     connection = MagicMock()
 
@@ -232,24 +311,34 @@ def test_migration_lock_uses_postgres_advisory_lock(monkeypatch):
         return MagicMock()
 
     connection.execute.side_effect = fake_execute
-    connection.commit = MagicMock()
 
     @contextmanager
-    def fake_connect():
+    def fake_begin():
         yield connection
 
     engine = SimpleNamespace(
         dialect=SimpleNamespace(name="postgresql"),
-        connect=fake_connect,
+        begin=fake_begin,
     )
 
-    with migration_lock(engine):  # type: ignore[arg-type]
-        executed.append("inside")
+    checks = {"n": 0}
 
-    assert any("pg_advisory_lock" in sql for sql in executed)
-    assert any("pg_advisory_unlock" in sql for sql in executed)
-    assert "inside" in executed
-    assert connection.commit.call_count >= 2
+    def needs_work(_engine) -> bool:
+        checks["n"] += 1
+        # First cold-start check: work needed. After lock: peer already migrated.
+        return checks["n"] == 1
+
+    monkeypatch.setattr("app.migrate._schema_needs_work", needs_work)
+    create_all = MagicMock()
+    monkeypatch.setattr("app.database.Base.metadata.create_all", create_all)
+    migrate = MagicMock()
+    monkeypatch.setattr("app.migrate._migrate_schema_unlocked", migrate)
+
+    ensure_schema(engine)  # type: ignore[arg-type]
+
+    assert any("pg_advisory_xact_lock" in sql for sql in executed)
+    create_all.assert_not_called()
+    migrate.assert_not_called()
 
 
 def test_ensure_schema_idempotent(tmp_path, monkeypatch):
@@ -269,3 +358,4 @@ def test_ensure_schema_idempotent(tmp_path, monkeypatch):
     assert "user_api_tokens" in tables
     columns = {column["name"] for column in inspect(engine).get_columns("words")}
     assert "user_id" in columns
+    assert _schema_needs_work(engine) is False
