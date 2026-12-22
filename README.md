@@ -2,9 +2,9 @@
 
 Sensei is a mobile-friendly web app for studying Japanese vocabulary and grammar through practice sentences. Paste the words you already know, keep a list of grammar patterns, and practice Japanese → English or English → Japanese with furigana, politeness, and grammar hints.
 
-Each signed-in user has a private vocabulary list, grammar list, settings, and practice queue. External agents use a personal API token generated in Settings.
+Each signed-in user has a private vocabulary list, grammar list, settings, and practice pool. External agents use a personal API token generated in Settings.
 
-Sentences can be generated live with LangChain, or imported as a pre-generated JSON batch from any external agent. The app boots without `OPENAI_API_KEY`; live generation and word auto-fill need a provider key, while queued practice does not.
+Sentences can be generated live with LangChain, or imported as a pre-generated JSON batch from any external agent. The app boots without `OPENAI_API_KEY`; live generation and word auto-fill need a provider key, while pool practice does not.
 
 ## Stack
 
@@ -22,7 +22,7 @@ Sentences can be generated live with LangChain, or imported as a pre-generated J
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r backend/requirements.txt
-export OPENAI_API_KEY=sk-...          # optional if you practice from the queue
+export OPENAI_API_KEY=sk-...          # optional if you practice from the pool
 export LLM_MODEL=openai:gpt-4o-mini   # optional; this is the default
 cd backend
 uvicorn main:app --reload --port 8000
@@ -177,9 +177,11 @@ This upserts by `term` for the authenticated user and does not call an LLM.
 
 In Settings, `generation_mode` can be:
 
-- `auto` (default): serve the next queued sentence first; if the queue is empty and an LLM key is configured, generate live; otherwise return a clear empty-queue message
-- `queue_only`: never call the LLM
+- `auto` (default): serve a random sentence from the practice pool first; if the pool is empty and an LLM key is configured, generate live; otherwise return a clear empty-pool message
+- `queue_only`: never call the LLM (pool only)
 - `live_api`: always generate live
+
+Pool sentences stay until you delete them. `POST /api/practice/next?exclude_id=<id>` avoids serving that pool item when others remain.
 
 The Practice screen can also import a JSON batch and copy an agent prompt.
 
@@ -201,7 +203,7 @@ On startup the API adds `user_id` to existing tables, replaces global unique con
 
 1. Sign in, then open **Words** and paste Japanese words, load samples, or insert pre-filled words through `/api/agent/words`.
 2. Add or pause grammar points on **Grammar**.
-3. On **Practice**, generate or dequeue a sentence, toggle furigana / politeness / grammar hints, then reveal the translation.
+3. On **Practice**, generate or draw a sentence from your pool, toggle furigana / politeness / grammar hints, then reveal the translation.
 4. Japanese sentences render as a single `<p lang="ja">` block. With furigana off, the sentence is plain text. With furigana on, readings use `<ruby>` and the `<rt>` text is not selectable, which keeps iPhone Speak Selection from duplicating kana.
 5. New words appear as pills **below** the sentence. Tap one to inspect it, then **+ Add to word list**.
 6. In **Settings**, generate a personal agent token and copy the ready-made agent instructions.

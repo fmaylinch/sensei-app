@@ -16,6 +16,7 @@ def migrate_schema(engine: Engine) -> None:
     _ensure_user_api_tokens_table(engine)
     _replace_unique_constraints(engine)
     _ensure_user_id_indexes(engine)
+    _clear_practice_queue_consumed_at(engine)
 
 
 def _table_names(engine: Engine) -> set[str]:
@@ -363,3 +364,15 @@ def _ensure_user_id_indexes(engine: Engine) -> None:
                     "ON practice_queue (user_id)"
                 )
             )
+
+
+def _clear_practice_queue_consumed_at(engine: Engine) -> None:
+    """Restore previously viewed sentences into the persistent practice pool."""
+    if "practice_queue" not in _table_names(engine):
+        return
+    if "consumed_at" not in _columns(engine, "practice_queue"):
+        return
+    with engine.begin() as connection:
+        connection.execute(
+            text("UPDATE practice_queue SET consumed_at = NULL WHERE consumed_at IS NOT NULL")
+        )

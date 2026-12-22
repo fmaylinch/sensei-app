@@ -1,4 +1,5 @@
 import os
+import random
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
@@ -98,7 +99,7 @@ def settings_payload(db: Session, user_id: str) -> dict:
         "effective_llm_model": override or env_model,
         "database": get_settings().database_kind,
         "generation_mode": row.generation_mode or "auto",
-        "queue_count": unconsumed_queue_count(db, user_id),
+        "queue_count": practice_pool_count(db, user_id),
         "llm_configured": llm_is_configured(),
     }
 
@@ -400,27 +401,21 @@ def llm_is_configured() -> bool:
     return any(os.getenv(key) for key in keys)
 
 
-def unconsumed_queue_count(db: Session, user_id: str) -> int:
+def practice_pool_count(db: Session, user_id: str) -> int:
     return len(
         list(
             db.scalars(
-                select(PracticeQueueItem.id).where(
-                    PracticeQueueItem.user_id == user_id,
-                    PracticeQueueItem.consumed_at.is_(None),
-                )
+                select(PracticeQueueItem.id).where(PracticeQueueItem.user_id == user_id)
             )
         )
     )
 
 
-def list_unconsumed_queue(db: Session, user_id: str) -> list[PracticeQueueItem]:
+def list_practice_pool(db: Session, user_id: str) -> list[PracticeQueueItem]:
     return list(
         db.scalars(
             select(PracticeQueueItem)
-            .where(
-                PracticeQueueItem.user_id == user_id,
-                PracticeQueueItem.consumed_at.is_(None),
-            )
+            .where(PracticeQueueItem.user_id == user_id)
             .order_by(PracticeQueueItem.created_at.asc(), PracticeQueueItem.id.asc())
         )
     )
@@ -453,11 +448,11 @@ def enqueue_practice_items(db: Session, user_id: str, items: list[QueueItemIn]) 
         )
         added += 1
     db.commit()
-    return {"added": added, "queue_count": unconsumed_queue_count(db, user_id)}
+    return {"added": added, "queue_count": practice_pool_count(db, user_id)}
 
 
-def clear_unconsumed_queue(db: Session, user_id: str) -> dict:
-    items = list_unconsumed_queue(db, user_id)
+def clear_practice_pool(db: Session, user_id: str) -> dict:
+    items = list_practice_pool(db, user_id)
     for item in items:
         db.delete(item)
     db.commit()
@@ -475,7 +470,7 @@ def delete_practice_queue_item(db: Session, user_id: str, item_id: int) -> dict:
         raise HTTPException(status_code=404, detail="Practice queue item not found")
     db.delete(item)
     db.commit()
-    return {"ok": True, "deleted": item_id, "queue_count": unconsumed_queue_count(db, user_id)}
+    return {"ok": True, "deleted": item_id, "queue_count": practice_pool_count(db, user_id)}
 
 
 def _queue_new_words_to_tokens(raw_words: list[dict], known_surfaces: set[str]) -> list[SentenceToken]:
@@ -541,7 +536,6 @@ def serve_queued_card(db: Session, user_id: str, item: PracticeQueueItem) -> Pra
 
     settings = get_or_create_settings(db, user_id)
     settings.last_direction = item.direction
-    item.consumed_at = datetime.now(timezone.utc)
     db.commit()
 
     tokens = [SentenceToken.model_validate(token) for token in (item.tokens or [])]
@@ -577,7 +571,7 @@ def _empty_queue_error(mode: str) -> HTTPException:
         detail={
             "code": "queue_empty",
             "message": (
-                "The practice queue is empty"
+                "The practice pool is empty"
                 + (
                     " and no LLM API key is configured."
                     if mode == "auto"
@@ -591,14 +585,29 @@ def _empty_queue_error(mode: str) -> HTTPException:
     )
 
 
-def next_practice_card(db: Session, user_id: str) -> PracticeCard:
+def pick_pool_item(
+    pool: list[PracticeQueueItem], exclude_id: int | None = None
+) -> PracticeQueueItem:
+    if not pool:
+        raise ValueError("practice pool is empty")
+    if exclude_id is None or len(pool) == 1:
+        return random.choice(pool)
+    candidates = [item for item in pool if item.id != exclude_id]
+    if not candidates:
+        return pool[0]
+    return random.choice(candidates)
+
+
+def next_practice_card(
+    db: Session, user_id: str, exclude_id: int | None = None
+) -> PracticeCard:
     settings = get_or_create_settings(db, user_id)
     mode = settings.generation_mode or "auto"
 
     if mode in {"auto", "queue_only"}:
-        queued = list_unconsumed_queue(db, user_id)
-        if queued:
-            return serve_queued_card(db, user_id, queued[0])
+        pool = list_practice_pool(db, user_id)
+        if pool:
+            return serve_queued_card(db, user_id, pick_pool_item(pool, exclude_id))
         if mode == "queue_only":
             raise _empty_queue_error(mode)
         if not llm_is_configured():
@@ -673,7 +682,7 @@ def agent_context(db: Session, user_id: str) -> dict:
             "new_words_max": settings.new_words_max,
             "generation_mode": settings.generation_mode or "auto",
         },
-        "queue_count": unconsumed_queue_count(db, user_id),
+        "queue_count": practice_pool_count(db, user_id),
         "batch_schema": QUEUE_BATCH_SCHEMA,
         "example_payload": QUEUE_EXAMPLE_PAYLOAD,
     }

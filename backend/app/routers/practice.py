@@ -1,14 +1,14 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, get_current_user
 from app.database import get_db
 from app.schemas import PracticeCard, QueueBatchIn, QueueItemOut, QueueListOut, QueueWriteResult
 from app.services import (
-    clear_unconsumed_queue,
+    clear_practice_pool,
     delete_practice_queue_item,
     enqueue_practice_items,
-    list_unconsumed_queue,
+    list_practice_pool,
     next_practice_card,
 )
 
@@ -17,10 +17,11 @@ router = APIRouter(prefix="/api/practice", tags=["practice"])
 
 @router.post("/next", response_model=PracticeCard)
 def next_sentence(
+    exclude_id: int | None = Query(default=None),
     db: Session = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ) -> PracticeCard:
-    return next_practice_card(db, user.id)
+    return next_practice_card(db, user.id, exclude_id=exclude_id)
 
 
 @router.post("/queue", response_model=QueueWriteResult)
@@ -37,7 +38,7 @@ def get_queue(
     db: Session = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ) -> QueueListOut:
-    items = list_unconsumed_queue(db, user.id)
+    items = list_practice_pool(db, user.id)
     return QueueListOut(
         queue_count=len(items),
         items=[QueueItemOut.model_validate(item) for item in items],
@@ -49,7 +50,7 @@ def delete_queue(
     db: Session = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ) -> dict:
-    return clear_unconsumed_queue(db, user.id)
+    return clear_practice_pool(db, user.id)
 
 
 @router.delete("/queue/{item_id}")
