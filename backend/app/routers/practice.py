@@ -6,6 +6,7 @@ from app.database import get_db
 from app.schemas import PracticeCard, QueueBatchIn, QueueItemOut, QueueListOut, QueueWriteResult
 from app.services import (
     clear_unconsumed_queue,
+    delete_practice_queue_item,
     enqueue_practice_items,
     list_unconsumed_queue,
     next_practice_card,
@@ -49,3 +50,12 @@ def delete_queue(
     user: CurrentUser = Depends(get_current_user),
 ) -> dict:
     return clear_unconsumed_queue(db, user.id)
+
+
+@router.delete("/queue/{item_id}")
+def delete_queue_item(
+    item_id: int,
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+) -> dict:
+    return delete_practice_queue_item(db, user.id, item_id)

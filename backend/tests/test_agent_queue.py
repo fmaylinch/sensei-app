@@ -98,6 +98,42 @@ def test_queue_crud_and_validation(client):
     assert client.get("/api/practice/queue").json()["queue_count"] == 0
 
 
+def test_delete_single_queue_item_removes_row_and_skips_it(client):
+    first = {**SAMPLE_ITEM, "japanese": "今日は暑いです。", "english": "It is hot today."}
+    second = {**SAMPLE_ITEM, "japanese": "明日は寒いです。", "english": "It will be cold tomorrow."}
+    added = client.post("/api/practice/queue", json={"items": [first, second]})
+    assert added.status_code == 200
+    items = client.get("/api/practice/queue").json()["items"]
+    assert len(items) == 2
+    first_id = items[0]["id"]
+    second_id = items[1]["id"]
+
+    missing = client.delete("/api/practice/queue/999999")
+    assert missing.status_code == 404
+
+    deleted = client.delete(f"/api/practice/queue/{first_id}")
+    assert deleted.status_code == 200
+    assert deleted.json() == {"ok": True, "deleted": first_id, "queue_count": 1}
+
+    remaining = client.get("/api/practice/queue").json()["items"]
+    assert [item["id"] for item in remaining] == [second_id]
+    assert remaining[0]["japanese"] == second["japanese"]
+
+    client.put("/api/settings", json={"generation_mode": "queue_only"})
+    card = client.post("/api/practice/next")
+    assert card.status_code == 200
+    assert card.json()["id"] == f"queue-{second_id}"
+    assert card.json()["japanese"] == second["japanese"]
+
+    # Consumed rows can still be hard-deleted so a practice card can be removed permanently.
+    removed = client.delete(f"/api/practice/queue/{second_id}")
+    assert removed.status_code == 200
+    assert removed.json()["queue_count"] == 0
+    assert client.get("/api/practice/queue").json()["queue_count"] == 0
+    gone = client.delete(f"/api/practice/queue/{second_id}")
+    assert gone.status_code == 404
+
+
 def test_context_sorts_least_recently_practiced_first(client):
     client.post(
         "/api/agent/words",

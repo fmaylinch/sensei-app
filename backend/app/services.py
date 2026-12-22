@@ -464,6 +464,20 @@ def clear_unconsumed_queue(db: Session, user_id: str) -> dict:
     return {"ok": True, "cleared": len(items), "queue_count": 0}
 
 
+def delete_practice_queue_item(db: Session, user_id: str, item_id: int) -> dict:
+    item = db.scalar(
+        select(PracticeQueueItem).where(
+            PracticeQueueItem.id == item_id,
+            PracticeQueueItem.user_id == user_id,
+        )
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="Practice queue item not found")
+    db.delete(item)
+    db.commit()
+    return {"ok": True, "deleted": item_id, "queue_count": unconsumed_queue_count(db, user_id)}
+
+
 def _queue_new_words_to_tokens(raw_words: list[dict], known_surfaces: set[str]) -> list[SentenceToken]:
     tokens: list[SentenceToken] = []
     seen: set[str] = set()
