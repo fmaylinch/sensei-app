@@ -313,6 +313,50 @@ textarea {
   gap: 8px;
 }
 
+.answer-field textarea {
+  min-height: 64px;
+  font-size: 1.05rem;
+  line-height: 1.45;
+}
+
+.answer-hint {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.78rem;
+}
+
+.practice-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.practice-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.practice-secondary .btn.copied {
+  background: #d9eadf;
+  border-color: #b7d4c2;
+  color: var(--ok);
+}
+
+.practice-danger {
+  margin-top: 4px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.practice-danger .btn {
+  min-height: 44px;
+  padding-inline: 16px;
+}
+
 .word-card,
 .grammar-card {
   padding: 14px;

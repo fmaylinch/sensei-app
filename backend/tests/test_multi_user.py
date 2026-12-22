@@ -101,6 +101,10 @@ def test_users_are_isolated_across_words_grammar_settings_and_queue(client, monk
     assert stolen.status_code == 404
     deleted = client.delete(f"/api/grammar/{grammar_a.json()['id']}", headers=USER_B)
     assert deleted.status_code == 404
+    queue_id = client.get("/api/practice/queue", headers=USER_A).json()["items"][0]["id"]
+    stolen_queue = client.delete(f"/api/practice/queue/{queue_id}", headers=USER_B)
+    assert stolen_queue.status_code == 404
+    assert client.get("/api/practice/queue", headers=USER_A).json()["queue_count"] == 1
 
     context_b = client.get("/api/agent/context", headers=USER_B).json()
     assert [item["term"] for item in context_b["vocabulary"]] == ["聞く"]

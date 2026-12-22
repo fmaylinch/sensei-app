@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./api";
 import { authClient, authEnabled, clearCachedToken } from "./auth";
 import { AuthScreen } from "./AuthScreen";
+import { copyText } from "./clipboard";
 import { JapaneseSentence } from "./JapaneseSentence";
 import type {
   ApiToken,
@@ -19,6 +20,41 @@ import type {
   Word,
   WordImportResult,
 } from "./types";
+
+function queueItemIdFromCard(card: PracticeCard): number | null {
+  const match = /^queue-(\d+)$/.exec(card.id);
+  if (!match) return null;
+  return Number(match[1]);
+}
+
+function buildFeedbackPrompt(card: PracticeCard, attempt: string): string {
+  const directionLabel =
+    card.direction === "jp_to_en" ? "Japanese → English" : "English → Japanese";
+  const politenessLabel = card.politeness === "polite" ? "polite" : "plain";
+  const promptSentence = card.direction === "jp_to_en" ? card.japanese : card.english;
+  const referenceAnswer = card.direction === "jp_to_en" ? card.english : card.japanese;
+  const trimmed = attempt.trim();
+  const attemptBlock = trimmed
+    ? `My attempt:\n${trimmed}`
+    : "My attempt:\n(I have not written an attempt yet — please explain the sentence and its translation.)";
+  const grammarBlock =
+    card.grammar_name || card.grammar_pattern
+      ? `Grammar point: ${[card.grammar_name, card.grammar_pattern].filter(Boolean).join(" · ")}`
+      : null;
+
+  return [
+    "I'm practicing Japanese. Please review this practice card.",
+    `Direction: ${directionLabel}`,
+    `Politeness: ${politenessLabel}`,
+    `Prompt sentence:\n${promptSentence}`,
+    attemptBlock,
+    `Reference answer:\n${referenceAnswer}`,
+    grammarBlock,
+    "Is my answer natural and accurate? Explain any mistakes or nuance differences concisely.",
+  ]
+    .filter((line): line is string => Boolean(line))
+    .join("\n\n");
+}
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "practice", label: "Practice" },
@@ -237,6 +273,8 @@ function PracticeScreen({
   const [showFurigana, setShowFurigana] = useState(true);
   const [showPoliteness, setShowPoliteness] = useState(true);
   const [showGrammarHint, setShowGrammarHint] = useState(false);
+  const [answerAttempt, setAnswerAttempt] = useState("");
+  const [copiedFeedback, setCopiedFeedback] = useState(false);
 
   useEffect(() => {
     if (!settings) return;
@@ -244,6 +282,12 @@ function PracticeScreen({
     setShowPoliteness(settings.politeness_hint_default);
     setShowGrammarHint(settings.grammar_hint_default);
   }, [settings]);
+
+  useEffect(() => {
+    if (!copiedFeedback) return;
+    const timer = window.setTimeout(() => setCopiedFeedback(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [copiedFeedback]);
 
   const loadNext = async () => {
     setBusy(true);
@@ -253,6 +297,8 @@ function PracticeScreen({
       setCard(next);
       setRevealed(false);
       setSelected(null);
+      setAnswerAttempt("");
+      setCopiedFeedback(false);
       await refreshSettings();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not generate a sentence");
@@ -260,6 +306,35 @@ function PracticeScreen({
     } finally {
       setBusy(false);
     }
+  };
+
+  const copyFeedbackPrompt = async () => {
+    if (!card) return;
+    setError("");
+    const ok = await copyText(buildFeedbackPrompt(card, answerAttempt));
+    if (ok) {
+      setCopiedFeedback(true);
+    } else {
+      setError("Clipboard unavailable. Copy the prompt manually.");
+    }
+  };
+
+  const deleteCurrentSentence = async () => {
+    if (!card) return;
+    setError("");
+    const queueId = queueItemIdFromCard(card);
+    if (queueId !== null) {
+      setBusy(true);
+      try {
+        await api.delete(`/api/practice/queue/${queueId}`);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not delete sentence");
+        setBusy(false);
+        await refreshSettings().catch(() => undefined);
+        return;
+      }
+    }
+    await loadNext();
   };
 
   const addNewWord = async (token: Token) => {
@@ -364,10 +439,55 @@ function PracticeScreen({
                 <p className="english-prompt">{card.english}</p>
               )}
 
+              <label className="field answer-field">
+                Your answer
+                <textarea
+                  value={answerAttempt}
+                  onChange={(e) => setAnswerAttempt(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    e.preventDefault();
+                    setRevealed(true);
+                  }}
+                  placeholder={
+                    card.direction === "jp_to_en"
+                      ? "Type your English translation…"
+                      : "Type your Japanese translation…"
+                  }
+                  rows={2}
+                  lang={card.direction === "en_to_jp" ? "ja" : "en"}
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={card.direction === "jp_to_en"}
+                />
+                <span className="caption answer-hint">Optional · ⌘/Ctrl+Enter to reveal</span>
+              </label>
+
+              <div className="practice-actions">
+                <div className="spread">
+                  <button className="btn primary" onClick={() => setRevealed(!revealed)}>
+                    {revealed ? "Hide translation" : "Reveal translation"}
+                  </button>
+                  <button className="btn quiet" disabled={busy} onClick={loadNext}>
+                    {busy ? "Writing…" : "Next sentence"}
+                  </button>
+                </div>
+                <div className="practice-secondary">
+                  <button
+                    className={`btn quiet ${copiedFeedback ? "copied" : ""}`}
+                    disabled={busy}
+                    onClick={copyFeedbackPrompt}
+                  >
+                    {copiedFeedback ? "Copied!" : "Copy for LLM"}
+                  </button>
+                </div>
+              </div>
+
               {revealed && (
                 <div className="reveal">
                   <span className="caption">
-                    {card.direction === "jp_to_en" ? "Translation" : "Japanese"}
+                    {card.direction === "jp_to_en" ? "Reference translation" : "Reference Japanese"}
                   </span>
                   {card.direction === "jp_to_en" ? (
                     <p className="english-prompt">{card.english}</p>
@@ -425,12 +545,9 @@ function PracticeScreen({
                 </div>
               )}
 
-              <div className="spread">
-                <button className="btn primary" onClick={() => setRevealed(!revealed)}>
-                  {revealed ? "Hide translation" : "Reveal translation"}
-                </button>
-                <button className="btn quiet" disabled={busy} onClick={loadNext}>
-                  {busy ? "Writing…" : "Next sentence"}
+              <div className="practice-danger">
+                <button className="btn quiet danger" disabled={busy} onClick={deleteCurrentSentence}>
+                  Delete sentence
                 </button>
               </div>
             </>
