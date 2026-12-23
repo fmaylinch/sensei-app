@@ -10,21 +10,125 @@ SAMPLE_ITEM = {
     "tokens": [
         {"surface": "今", "reading": "いま", "is_new": True, "meaning": "now", "pos": "Noun", "dict_form": "今", "dict_reading": "いま"},
         {"surface": "、"},
-        {"surface": "友達", "reading": "ともだち"},
+        {"surface": "友達", "reading": "ともだち", "is_new": True, "meaning": "friend", "pos": "Noun", "dict_form": "友達", "dict_reading": "ともだち"},
         {"surface": "と"},
-        {"surface": "音楽", "reading": "おんがく", "is_new": True, "meaning": "music", "pos": "Noun"},
+        {"surface": "音楽", "reading": "おんがく", "is_new": True, "meaning": "music", "pos": "Noun", "dict_form": "音楽", "dict_reading": "おんがく"},
         {"surface": "を"},
-        {"surface": "聞いています", "reading": "きいています"},
+        {
+            "surface": "聞いています",
+            "reading": "きいています",
+            "is_new": True,
+            "meaning": "to listen",
+            "pos": "Verb",
+            "dict_form": "聞く",
+            "dict_reading": "きく",
+        },
         {"surface": "。"},
     ],
     "grammar_name": "Progressive て-form",
     "grammar_pattern": "〜ています",
     "known_word_terms": ["友達", "聞く"],
     "new_words": [
-        {"surface": "今", "reading": "いま", "meaning": "now", "part_of_speech": "Noun"},
-        {"surface": "音楽", "reading": "おんがく", "meaning": "music", "part_of_speech": "Noun"},
+        {
+            "surface": "今",
+            "reading": "いま",
+            "meaning": "now",
+            "part_of_speech": "Noun",
+            "dict_form": "今",
+            "dict_reading": "いま",
+        },
+        {
+            "surface": "友達",
+            "reading": "ともだち",
+            "meaning": "friend",
+            "part_of_speech": "Noun",
+            "dict_form": "友達",
+            "dict_reading": "ともだち",
+        },
+        {
+            "surface": "音楽",
+            "reading": "おんがく",
+            "meaning": "music",
+            "part_of_speech": "Noun",
+            "dict_form": "音楽",
+            "dict_reading": "おんがく",
+        },
+        {
+            "surface": "聞いています",
+            "reading": "きいています",
+            "meaning": "to listen",
+            "part_of_speech": "Verb",
+            "dict_form": "聞く",
+            "dict_reading": "きく",
+        },
     ],
     "notes": "Queued practice sentence",
+}
+
+
+HOT_TODAY = {
+    **SAMPLE_ITEM,
+    "japanese": "今日は暑いです。",
+    "english": "It is hot today.",
+    "tokens": [
+        {"surface": "今日", "reading": "きょう", "is_new": True, "meaning": "today", "pos": "Noun", "dict_form": "今日", "dict_reading": "きょう"},
+        {"surface": "は"},
+        {"surface": "暑い", "reading": "あつい", "is_new": True, "meaning": "hot", "pos": "i-Adj", "dict_form": "暑い", "dict_reading": "あつい"},
+        {"surface": "です"},
+        {"surface": "。"},
+    ],
+    "known_word_terms": [],
+    "new_words": [
+        {
+            "surface": "今日",
+            "reading": "きょう",
+            "meaning": "today",
+            "part_of_speech": "Noun",
+            "dict_form": "今日",
+            "dict_reading": "きょう",
+        },
+        {
+            "surface": "暑い",
+            "reading": "あつい",
+            "meaning": "hot",
+            "part_of_speech": "i-Adj",
+            "dict_form": "暑い",
+            "dict_reading": "あつい",
+        },
+    ],
+}
+
+
+COLD_TOMORROW = {
+    **SAMPLE_ITEM,
+    "japanese": "明日は寒いです。",
+    "english": "It will be cold tomorrow.",
+    "tokens": [
+        {"surface": "明日", "reading": "あした", "is_new": True, "meaning": "tomorrow", "pos": "Noun", "dict_form": "明日", "dict_reading": "あした"},
+        {"surface": "は"},
+        {"surface": "寒い", "reading": "さむい", "is_new": True, "meaning": "cold", "pos": "i-Adj", "dict_form": "寒い", "dict_reading": "さむい"},
+        {"surface": "です"},
+        {"surface": "。"},
+    ],
+    "known_word_terms": [],
+    "new_words": [
+        {
+            "surface": "明日",
+            "reading": "あした",
+            "meaning": "tomorrow",
+            "part_of_speech": "Noun",
+            "dict_form": "明日",
+            "dict_reading": "あした",
+        },
+        {
+            "surface": "寒い",
+            "reading": "さむい",
+            "meaning": "cold",
+            "part_of_speech": "i-Adj",
+            "dict_form": "寒い",
+            "dict_reading": "さむい",
+        },
+    ],
 }
 
 
@@ -99,9 +203,7 @@ def test_queue_crud_and_validation(client):
 
 
 def test_delete_single_queue_item_removes_row_and_skips_it(client):
-    first = {**SAMPLE_ITEM, "japanese": "今日は暑いです。", "english": "It is hot today."}
-    second = {**SAMPLE_ITEM, "japanese": "明日は寒いです。", "english": "It will be cold tomorrow."}
-    added = client.post("/api/practice/queue", json={"items": [first, second]})
+    added = client.post("/api/practice/queue", json={"items": [HOT_TODAY, COLD_TOMORROW]})
     assert added.status_code == 200
     items = client.get("/api/practice/queue").json()["items"]
     assert len(items) == 2
@@ -117,13 +219,13 @@ def test_delete_single_queue_item_removes_row_and_skips_it(client):
 
     remaining = client.get("/api/practice/queue").json()["items"]
     assert [item["id"] for item in remaining] == [second_id]
-    assert remaining[0]["japanese"] == second["japanese"]
+    assert remaining[0]["japanese"] == COLD_TOMORROW["japanese"]
 
     client.put("/api/settings", json={"generation_mode": "queue_only"})
     card = client.post("/api/practice/next")
     assert card.status_code == 200
     assert card.json()["id"] == f"queue-{second_id}"
-    assert card.json()["japanese"] == second["japanese"]
+    assert card.json()["japanese"] == COLD_TOMORROW["japanese"]
     # Serving does not remove the sentence from the pool.
     assert client.get("/api/practice/queue").json()["queue_count"] == 1
 
@@ -189,9 +291,7 @@ def test_pool_serve_does_not_consume_and_updates_word_counts(client, fake_llm):
 
 
 def test_pool_random_exclude_id_avoids_immediate_repeat(client):
-    first = {**SAMPLE_ITEM, "japanese": "今日は暑いです。", "english": "It is hot today."}
-    second = {**SAMPLE_ITEM, "japanese": "明日は寒いです。", "english": "It will be cold tomorrow."}
-    client.post("/api/practice/queue", json={"items": [first, second]})
+    client.post("/api/practice/queue", json={"items": [HOT_TODAY, COLD_TOMORROW]})
     client.put("/api/settings", json={"generation_mode": "queue_only"})
     items = client.get("/api/practice/queue").json()["items"]
     first_id = items[0]["id"]
@@ -233,9 +333,7 @@ def test_single_item_pool_can_repeat_with_exclude_id(client):
 
 
 def test_delete_permanently_removes_from_pool_and_advances(client):
-    first = {**SAMPLE_ITEM, "japanese": "今日は暑いです。", "english": "It is hot today."}
-    second = {**SAMPLE_ITEM, "japanese": "明日は寒いです。", "english": "It will be cold tomorrow."}
-    client.post("/api/practice/queue", json={"items": [first, second]})
+    client.post("/api/practice/queue", json={"items": [HOT_TODAY, COLD_TOMORROW]})
     client.put("/api/settings", json={"generation_mode": "queue_only"})
     items = client.get("/api/practice/queue").json()["items"]
     first_id = items[0]["id"]
@@ -305,3 +403,167 @@ def test_auto_without_key_or_queue_returns_structured_message(client, monkeypatc
     detail = response.json()["detail"]
     assert detail["code"] == "queue_empty"
     assert "pool is empty" in detail["message"]
+
+
+def test_queue_kanji_covered_by_vocabulary_allows_empty_new_words(client):
+    client.post(
+        "/api/agent/words",
+        json={
+            "words": [
+                {"term": "今日", "reading": "きょう", "meaning": "today", "part_of_speech": "Noun"},
+                {"term": "暑い", "reading": "あつい", "meaning": "hot", "part_of_speech": "i-Adj"},
+            ]
+        },
+    )
+    item = {
+        "direction": "jp_to_en",
+        "japanese": "今日は暑いです。",
+        "english": "It is hot today.",
+        "politeness": "polite",
+        "new_words": [],
+    }
+    added = client.post("/api/practice/queue", json={"items": [item]})
+    assert added.status_code == 200
+    assert added.json() == {"added": 1, "queue_count": 1}
+
+
+def test_queue_rejects_undeclared_kanji_without_writing_rows(client):
+    item = {
+        "direction": "jp_to_en",
+        "japanese": "今日は暑いです。",
+        "english": "It is hot today.",
+        "politeness": "polite",
+        "new_words": [],
+    }
+    rejected = client.post("/api/practice/queue", json={"items": [item]})
+    assert rejected.status_code == 422
+    detail = rejected.json()["detail"]
+    assert "Item 0" in detail
+    assert "今日は暑いです。" in detail
+    assert "今" in detail
+    assert "日" in detail
+    assert "暑" in detail
+    assert "new_words" in detail
+    assert client.get("/api/practice/queue").json()["queue_count"] == 0
+
+
+def test_queue_accepts_sentence_when_missing_kanji_declared_in_new_words(client):
+    item = {
+        "direction": "jp_to_en",
+        "japanese": "今日は暑いです。",
+        "english": "It is hot today.",
+        "politeness": "polite",
+        "tokens": [
+            {
+                "surface": "今日",
+                "reading": "きょう",
+                "is_new": True,
+                "meaning": "today",
+                "pos": "Noun",
+                "dict_form": "今日",
+                "dict_reading": "きょう",
+            },
+            {"surface": "は"},
+            {
+                "surface": "暑い",
+                "reading": "あつい",
+                "is_new": True,
+                "meaning": "hot",
+                "pos": "i-Adj",
+                "dict_form": "暑い",
+                "dict_reading": "あつい",
+            },
+            {"surface": "です"},
+            {"surface": "。"},
+        ],
+        "new_words": [
+            {
+                "surface": "今日",
+                "reading": "きょう",
+                "meaning": "today",
+                "part_of_speech": "Noun",
+                "dict_form": "今日",
+                "dict_reading": "きょう",
+            },
+            {
+                "surface": "暑い",
+                "reading": "あつい",
+                "meaning": "hot",
+                "part_of_speech": "i-Adj",
+                "dict_form": "暑い",
+                "dict_reading": "あつい",
+            },
+        ],
+    }
+    added = client.post("/api/practice/queue", json={"items": [item]})
+    assert added.status_code == 200
+    assert added.json() == {"added": 1, "queue_count": 1}
+
+
+def test_queue_accepts_undeclared_kanji_via_is_new_tokens_alone(client):
+    item = {
+        "direction": "jp_to_en",
+        "japanese": "今日は暑いです。",
+        "english": "It is hot today.",
+        "politeness": "polite",
+        "tokens": [
+            {
+                "surface": "今日",
+                "reading": "きょう",
+                "is_new": True,
+                "meaning": "today",
+                "pos": "Noun",
+                "dict_form": "今日",
+                "dict_reading": "きょう",
+            },
+            {"surface": "は"},
+            {
+                "surface": "暑い",
+                "reading": "あつい",
+                "is_new": True,
+                "meaning": "hot",
+                "pos": "i-Adj",
+                "dict_form": "暑い",
+                "dict_reading": "あつい",
+            },
+            {"surface": "です"},
+            {"surface": "。"},
+        ],
+        "new_words": [],
+    }
+    added = client.post("/api/practice/queue", json={"items": [item]})
+    assert added.status_code == 200
+    assert added.json() == {"added": 1, "queue_count": 1}
+
+
+def test_queue_kanji_rejection_is_atomic_across_batch(client):
+    good = {
+        "direction": "jp_to_en",
+        "japanese": "本です。",
+        "english": "It is a book.",
+        "politeness": "polite",
+        "new_words": [
+            {
+                "surface": "本",
+                "reading": "ほん",
+                "meaning": "book",
+                "part_of_speech": "Noun",
+                "dict_form": "本",
+                "dict_reading": "ほん",
+            }
+        ],
+    }
+    bad = {
+        "direction": "jp_to_en",
+        "japanese": "映画です。",
+        "english": "It is a movie.",
+        "politeness": "polite",
+        "new_words": [],
+    }
+    rejected = client.post("/api/practice/queue", json={"items": [good, bad]})
+    assert rejected.status_code == 422
+    detail = rejected.json()["detail"]
+    assert "Item 1" in detail
+    assert "映" in detail
+    assert "画" in detail
+    assert client.get("/api/practice/queue").json()["queue_count"] == 0

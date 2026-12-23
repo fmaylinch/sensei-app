@@ -16,6 +16,40 @@ SAMPLE_ITEM = {
     "japanese": "今、友達と音楽を聞いています。",
     "english": "Right now I am listening to music with a friend.",
     "politeness": "polite",
+    "new_words": [
+        {
+            "surface": "今",
+            "reading": "いま",
+            "meaning": "now",
+            "part_of_speech": "Noun",
+            "dict_form": "今",
+            "dict_reading": "いま",
+        },
+        {
+            "surface": "友達",
+            "reading": "ともだち",
+            "meaning": "friend",
+            "part_of_speech": "Noun",
+            "dict_form": "友達",
+            "dict_reading": "ともだち",
+        },
+        {
+            "surface": "音楽",
+            "reading": "おんがく",
+            "meaning": "music",
+            "part_of_speech": "Noun",
+            "dict_form": "音楽",
+            "dict_reading": "おんがく",
+        },
+        {
+            "surface": "聞いています",
+            "reading": "きいています",
+            "meaning": "to listen",
+            "part_of_speech": "Verb",
+            "dict_form": "聞く",
+            "dict_reading": "きく",
+        },
+    ],
 }
 
 

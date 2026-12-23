@@ -1225,6 +1225,8 @@ function AgentTokensPanel({ setError }: { setError: (value: string) => void }) {
       `1. GET ${origin}/api/agent/context`,
       `2. POST ${origin}/api/practice/queue with JSON { "items": [ ... ] }`,
       `3. POST ${origin}/api/agent/words to add pre-filled vocabulary`,
+      "Declare every content word in each sentence that is not already in the user's vocabulary in new_words (surface, reading, meaning, part_of_speech, dict_form, dict_reading) and mark matching tokens with \"is_new\": true.",
+      "The API validates that every kanji in each sentence appears in either the user's vocabulary or new_words.",
     ].join("\n");
   };
 
@@ -1313,6 +1315,8 @@ function ImportBatchPanel({
       `1. GET ${origin}/api/agent/context and read vocabulary, active grammar, settings, and batch_schema.`,
       "2. Generate 10 practice sentences that reuse my known words, follow the current direction/politeness settings, and introduce 1-2 natural new words.",
       `3. POST ${origin}/api/practice/queue with JSON matching batch_schema: { \"items\": [ ... ] }.`,
+      "Every content word in a sentence that is not already in the user's vocabulary must be declared in new_words with surface, reading, meaning, part_of_speech, dict_form, and dict_reading, and marked with \"is_new\": true in tokens.",
+      "The API validates that all kanji in each sentence appear in either the user's vocabulary or new_words.",
       "Send Authorization: Bearer <personal Sensei token> or X-API-Key: <personal Sensei token>. Generate the token in Settings.",
     ].join("\n");
     try {

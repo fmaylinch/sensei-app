@@ -1,5 +1,6 @@
 import os
 import random
+import re
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
@@ -427,7 +428,65 @@ def _normalize_tokens(item: QueueItemIn) -> list[dict]:
     return [SentenceToken(surface=item.japanese).model_dump()]
 
 
+KANJI_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
+
+
+def extract_kanji(text: str) -> list[str]:
+    """Return kanji characters in order of appearance, deduplicated."""
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for char in KANJI_RE.findall(text or ""):
+        if char in seen:
+            continue
+        seen.add(char)
+        ordered.append(char)
+    return ordered
+
+
+def _kanji_from_text(*texts: str | None) -> set[str]:
+    chars: set[str] = set()
+    for text in texts:
+        if text:
+            chars.update(KANJI_RE.findall(text))
+    return chars
+
+
+def _allowed_kanji_for_item(item: QueueItemIn, vocabulary_kanji: set[str]) -> set[str]:
+    allowed = set(vocabulary_kanji)
+    for word in item.new_words:
+        allowed.update(_kanji_from_text(word.surface, word.dict_form))
+    for token in item.tokens:
+        if token.is_new:
+            allowed.update(_kanji_from_text(token.surface, token.dict_form))
+    return allowed
+
+
+def _validate_queue_kanji_coverage(db: Session, user_id: str, items: list[QueueItemIn]) -> None:
+    vocabulary_surfaces = list(db.scalars(select(Word.surface).where(Word.user_id == user_id)))
+    vocabulary_kanji = _kanji_from_text(*vocabulary_surfaces)
+
+    for index, item in enumerate(items):
+        sentence_kanji = extract_kanji(item.japanese)
+        if not sentence_kanji:
+            continue
+        allowed = _allowed_kanji_for_item(item, vocabulary_kanji)
+        missing = [char for char in sentence_kanji if char not in allowed]
+        if not missing:
+            continue
+        missing_list = "、".join(missing)
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Item {index}: sentence «{item.japanese}» contains undeclared kanji: {missing_list}. "
+                "Declare the new words containing those kanji in `new_words` with "
+                "`surface`, `reading`, `meaning`, `part_of_speech`, `dict_form`, and `dict_reading` "
+                '(and mark matching `tokens` with `"is_new": true`).'
+            ),
+        )
+
+
 def enqueue_practice_items(db: Session, user_id: str, items: list[QueueItemIn]) -> dict:
+    _validate_queue_kanji_coverage(db, user_id, items)
     added = 0
     for item in items:
         db.add(
