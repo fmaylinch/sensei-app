@@ -3,6 +3,7 @@ import { api } from "./api";
 import { authClient, authEnabled, clearCachedToken } from "./auth";
 import { AuthScreen } from "./AuthScreen";
 import { copyText } from "./clipboard";
+import { diffEnglish, diffJapanese, type DiffResult, type DiffSegment } from "./diff";
 import { JapaneseSentence } from "./JapaneseSentence";
 import type {
   ApiToken,
@@ -25,6 +26,47 @@ function queueItemIdFromCard(card: PracticeCard): number | null {
   const match = /^queue-(\d+)$/.exec(card.id);
   if (!match) return null;
   return Number(match[1]);
+}
+
+function AnswerComparison({
+  attempt,
+  reference,
+  language,
+}: {
+  attempt: string;
+  reference: string;
+  language: "ja" | "en";
+}) {
+  const result: DiffResult =
+    language === "ja" ? diffJapanese(attempt, reference) : diffEnglish(attempt, reference);
+
+  return (
+    <div className="answer-comparison">
+      <div className="answer-comparison-header">
+        <span className="caption">Your answer vs. reference</span>
+        {result.exactMatch && <span className="badge ok">Exact match</span>}
+      </div>
+      {!result.exactMatch && result.segments.length > 0 && (
+        <p
+          className={`answer-diff${language === "ja" ? " answer-diff-ja" : " answer-diff-en"}`}
+          lang={language}
+        >
+          {result.segments.map((segment, index) => (
+            <DiffSegmentSpan key={`${segment.kind}-${index}`} segment={segment} spaced={language === "en" && index > 0} />
+          ))}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function DiffSegmentSpan({ segment, spaced }: { segment: DiffSegment; spaced: boolean }) {
+  return (
+    <>
+      {spaced ? " " : null}
+      <span className={`diff-seg diff-${segment.kind}`}>{segment.text}</span>
+    </>
+  );
 }
 
 function buildFeedbackPrompt(card: PracticeCard, attempt: string): string {
@@ -586,6 +628,13 @@ function PracticeScreen({
                     <p className="english-prompt">{card.english}</p>
                   ) : (
                     <JapaneseSentence japanese={card.japanese} tokens={card.tokens} showFurigana={showFurigana} />
+                  )}
+                  {answerAttempt.trim().length > 0 && (
+                    <AnswerComparison
+                      attempt={answerAttempt}
+                      reference={card.direction === "jp_to_en" ? card.english : card.japanese}
+                      language={card.direction === "jp_to_en" ? "en" : "ja"}
+                    />
                   )}
                   {card.grammar_name && (
                     <p className="muted">
