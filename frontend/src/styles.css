@@ -359,6 +359,61 @@ textarea {
   gap: 8px;
 }
 
+.answer-comparison {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #f7efe3;
+}
+
+.answer-comparison-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.answer-diff {
+  margin: 0;
+  font-size: 1.05rem;
+  line-height: 1.65;
+  word-break: break-word;
+}
+
+.answer-diff-ja {
+  font-family: "Noto Sans JP", "Source Sans 3", sans-serif;
+  font-size: 1.15rem;
+  line-height: 1.75;
+}
+
+.answer-diff-en {
+  font-size: 1.05rem;
+}
+
+.diff-seg {
+  border-radius: 4px;
+  padding: 0 1px;
+}
+
+.diff-same {
+  color: var(--ink);
+}
+
+.diff-del {
+  background: #f3d7cc;
+  color: var(--vermillion-dark);
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+}
+
+.diff-ins {
+  background: #d9eadf;
+  color: var(--ok);
+}
+
 .answer-field textarea {
   min-height: 64px;
   font-size: 1.05rem;
