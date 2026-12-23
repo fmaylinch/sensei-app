@@ -355,6 +355,14 @@ QUEUE_BATCH_SCHEMA = {
                     "known_word_terms": {"type": "array", "items": {"type": "string"}},
                     "new_words": {
                         "type": "array",
+                        "description": (
+                            "Every content word in `japanese` that is not already in the user's "
+                            "`vocabulary` must be declared here. Include surface, reading, meaning, "
+                            "part_of_speech, dict_form, and dict_reading. For conjugated verbs/"
+                            "adjectives, put the conjugated surface in `surface` and the dictionary "
+                            "form in `dict_form` / `dict_reading`. Matching `tokens` entries should "
+                            'set `"is_new": true`.'
+                        ),
                         "items": {
                             "type": "object",
                             "required": ["surface"],
@@ -363,6 +371,14 @@ QUEUE_BATCH_SCHEMA = {
                                 "reading": {"type": "string"},
                                 "meaning": {"type": "string"},
                                 "part_of_speech": {"type": "string"},
+                                "dict_form": {
+                                    "type": ["string", "null"],
+                                    "description": "Dictionary form (required for conjugated verbs/adjectives)",
+                                },
+                                "dict_reading": {
+                                    "type": ["string", "null"],
+                                    "description": "Reading of the dictionary form",
+                                },
                             },
                         },
                     },
@@ -395,8 +411,22 @@ QUEUE_EXAMPLE_PAYLOAD = {
             "known_word_ids": [],
             "known_word_terms": ["友達", "聞く"],
             "new_words": [
-                {"surface": "今", "reading": "いま", "meaning": "now", "part_of_speech": "Noun"},
-                {"surface": "音楽", "reading": "おんがく", "meaning": "music", "part_of_speech": "Noun"},
+                {
+                    "surface": "今",
+                    "reading": "いま",
+                    "meaning": "now",
+                    "part_of_speech": "Noun",
+                    "dict_form": "今",
+                    "dict_reading": "いま",
+                },
+                {
+                    "surface": "音楽",
+                    "reading": "おんがく",
+                    "meaning": "music",
+                    "part_of_speech": "Noun",
+                    "dict_form": "音楽",
+                    "dict_reading": "おんがく",
+                },
             ],
             "notes": "Uses known words 友達 and 聞く with Progressive て-form.",
         }

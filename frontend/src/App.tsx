@@ -81,6 +81,49 @@ function parseNewWordRange(value: string): { new_words_min: number; new_words_ma
   return { new_words_min: 1, new_words_max: 2 };
 }
 
+const KANJI_RE = /[\u4e00-\u9fff\u3400-\u4dbf]/g;
+
+function extractKanji(text: string): string[] {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  for (const char of text.match(KANJI_RE) ?? []) {
+    if (seen.has(char)) continue;
+    seen.add(char);
+    ordered.push(char);
+  }
+  return ordered;
+}
+
+function kanjiChars(...texts: Array<string | null | undefined>): Set<string> {
+  const chars = new Set<string>();
+  for (const text of texts) {
+    if (!text) continue;
+    for (const char of text.match(KANJI_RE) ?? []) {
+      chars.add(char);
+    }
+  }
+  return chars;
+}
+
+function undeclaredKanjiInCard(card: PracticeCard, words: Word[]): string[] {
+  const sentenceKanji = extractKanji(card.japanese);
+  if (sentenceKanji.length === 0) return [];
+
+  const allowed = kanjiChars(...words.map((word) => word.surface));
+  for (const word of card.new_words) {
+    for (const char of kanjiChars(word.surface, word.dict_form)) {
+      allowed.add(char);
+    }
+  }
+  for (const token of card.tokens) {
+    if (!token.is_new) continue;
+    for (const char of kanjiChars(token.surface, token.dict_form)) {
+      allowed.add(char);
+    }
+  }
+  return sentenceKanji.filter((char) => !allowed.has(char));
+}
+
 export default function App() {
   if (!authEnabled || !authClient) {
     return <SenseiApp user={null} onSignOut={null} />;
@@ -417,6 +460,8 @@ function PracticeScreen({
 
   const japaneseVisible =
     card && (card.direction === "jp_to_en" || revealed);
+  const undeclaredKanji =
+    japaneseVisible && card ? undeclaredKanjiInCard(card, words) : [];
 
   return (
     <section className="stack practice-screen">
@@ -549,6 +594,12 @@ function PracticeScreen({
                     </p>
                   )}
                   {card.note && <p className="muted">{card.note}</p>}
+                </div>
+              )}
+
+              {japaneseVisible && undeclaredKanji.length > 0 && (
+                <div className="banner warn kanji-warning" role="status">
+                  Undeclared kanji: {undeclaredKanji.join(", ")} — not in your word list or New words
                 </div>
               )}
 
@@ -1225,6 +1276,8 @@ function AgentTokensPanel({ setError }: { setError: (value: string) => void }) {
       `1. GET ${origin}/api/agent/context`,
       `2. POST ${origin}/api/practice/queue with JSON { "items": [ ... ] }`,
       `3. POST ${origin}/api/agent/words to add pre-filled vocabulary`,
+      "Declare every content word in each sentence that is not already in the user's vocabulary in new_words (surface, reading, meaning, part_of_speech, dict_form, dict_reading) and mark matching tokens with \"is_new\": true.",
+      "The API validates that every kanji in each sentence appears in either the user's vocabulary or new_words.",
     ].join("\n");
   };
 
@@ -1313,6 +1366,8 @@ function ImportBatchPanel({
       `1. GET ${origin}/api/agent/context and read vocabulary, active grammar, settings, and batch_schema.`,
       "2. Generate 10 practice sentences that reuse my known words, follow the current direction/politeness settings, and introduce 1-2 natural new words.",
       `3. POST ${origin}/api/practice/queue with JSON matching batch_schema: { \"items\": [ ... ] }.`,
+      "Every content word in a sentence that is not already in the user's vocabulary must be declared in new_words with surface, reading, meaning, part_of_speech, dict_form, and dict_reading, and marked with \"is_new\": true in tokens.",
+      "The API validates that all kanji in each sentence appear in either the user's vocabulary or new_words.",
       "Send Authorization: Bearer <personal Sensei token> or X-API-Key: <personal Sensei token>. Generate the token in Settings.",
     ].join("\n");
     try {
