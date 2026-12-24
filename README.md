@@ -112,7 +112,7 @@ curl -sS http://localhost:8000/api/agent/context \
   -H "Authorization: Bearer $SENSEI_USER_TOKEN"
 ```
 
-The response includes vocabulary sorted by least-recently practiced first (`id`, `term`, `reading`, `meaning`, `part_of_speech`, `practice_count`, `last_practiced_at`), active grammar, current practice settings, `queue_count`, and a `batch_schema` plus `example_payload` for `POST /api/practice/queue`.
+The response includes vocabulary sorted by least-recently practiced first (`id`, `term`, `reading`, `meaning`, `part_of_speech`, `practice_count`, `last_practiced_at`), active grammar, current practice settings, `queue_count`, `review_stats` (today / 7-day / all-time totals and Easy/Okay/Difficult counts), `weak_spots` (hardest grammar points, directions, and politeness styles), and a `batch_schema` plus `example_payload` for `POST /api/practice/queue`. Prefer generating new batches that target `weak_spots`.
 
 ### Push a batch of sentences
 

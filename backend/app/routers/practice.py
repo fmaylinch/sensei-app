@@ -3,13 +3,24 @@ from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, get_current_user
 from app.database import get_db
-from app.schemas import PracticeCard, QueueBatchIn, QueueItemOut, QueueListOut, QueueWriteResult
+from app.schemas import (
+    PracticeCard,
+    QueueBatchIn,
+    QueueItemOut,
+    QueueListOut,
+    QueueWriteResult,
+    RateIn,
+    RateOut,
+    StatsOut,
+)
 from app.services import (
     clear_practice_pool,
     delete_practice_queue_item,
     enqueue_practice_items,
+    get_practice_stats,
     list_practice_pool,
     next_practice_card,
+    rate_practice_card,
 )
 
 router = APIRouter(prefix="/api/practice", tags=["practice"])
@@ -22,6 +33,25 @@ def next_sentence(
     user: CurrentUser = Depends(get_current_user),
 ) -> PracticeCard:
     return next_practice_card(db, user.id, exclude_id=exclude_id)
+
+
+@router.post("/rate", response_model=RateOut)
+def rate_sentence(
+    payload: RateIn,
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+) -> RateOut:
+    return RateOut.model_validate(
+        rate_practice_card(db, user.id, payload.queue_item_id, payload.rating)
+    )
+
+
+@router.get("/stats", response_model=StatsOut)
+def practice_stats(
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+) -> StatsOut:
+    return StatsOut.model_validate(get_practice_stats(db, user.id))
 
 
 @router.post("/queue", response_model=QueueWriteResult)

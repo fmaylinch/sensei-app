@@ -9,6 +9,7 @@ PracticeDirection = Literal["jp_to_en", "en_to_jp"]
 PolitenessStyle = Literal["mixed", "polite", "plain"]
 Politeness = Literal["plain", "polite"]
 GenerationMode = Literal["auto", "queue_only", "live_api"]
+Rating = Literal["easy", "okay", "difficult"]
 
 
 class WordOut(BaseModel):
@@ -139,6 +140,76 @@ class PracticeCard(BaseModel):
     grammar_pattern: str | None = None
     note: str | None = None
     focus_words: list[str] = Field(default_factory=list)
+    last_rating: Rating | None = None
+    easy_streak: int = 0
+    review_count: int = 0
+    next_review_at: datetime | None = None
+    suggest_retire: bool = False
+
+
+class RateIn(BaseModel):
+    queue_item_id: int
+    rating: Rating
+
+
+class RateOut(BaseModel):
+    queue_item_id: int
+    rating: Rating
+    last_rating: Rating
+    easy_streak: int
+    review_count: int
+    next_review_at: datetime
+    suggest_retire: bool
+
+
+class RatingCounts(BaseModel):
+    easy: int = 0
+    okay: int = 0
+    difficult: int = 0
+    total: int = 0
+
+
+class StatsBucket(BaseModel):
+    key: str
+    label: str
+    reviews: int
+    easy: int
+    okay: int
+    difficult: int
+    difficult_rate: float
+
+
+class StatsOut(BaseModel):
+    reviews_today: int
+    reviews_last_7_days: int
+    reviews_all_time: int
+    ratings: RatingCounts
+    by_direction: list[StatsBucket]
+    by_politeness: list[StatsBucket]
+    by_grammar: list[StatsBucket]
+    pool_count: int
+    due_count: int
+
+
+class WeakSpotItem(BaseModel):
+    key: str
+    label: str
+    reviews: int
+    difficult: int
+    difficult_rate: float
+
+
+class ReviewStatsSummary(BaseModel):
+    reviews_today: int
+    reviews_last_7_days: int
+    reviews_all_time: int
+    ratings: RatingCounts
+
+
+class WeakSpotsOut(BaseModel):
+    grammar: list[WeakSpotItem]
+    directions: list[WeakSpotItem]
+    politeness: list[WeakSpotItem]
 
 
 class EnrichedWord(BaseModel):
@@ -286,6 +357,8 @@ class AgentContextOut(BaseModel):
     active_grammar: list[GrammarOut]
     settings: dict
     queue_count: int
+    review_stats: ReviewStatsSummary
+    weak_spots: WeakSpotsOut
     batch_schema: dict
     example_payload: dict
 

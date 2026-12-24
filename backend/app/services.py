@@ -1,7 +1,7 @@
 import os
-import random
 import re
-from datetime import datetime, timezone
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import or_, select
@@ -14,6 +14,7 @@ from app.models import (
     AppSettings,
     GrammarPoint,
     PracticeQueueItem,
+    ReviewHistory,
     UserApiToken,
     Word,
     utcnow,
@@ -27,10 +28,18 @@ from app.schemas import (
     PracticeCard,
     QueueItemIn,
     QueueNewWord,
+    Rating,
     SentenceToken,
     SettingsUpdate,
     WordCreate,
     WordUpdate,
+)
+from app.srs import (
+    EASY_STREAK_RETIRE_THRESHOLD,
+    is_due,
+    pick_pool_item,
+    schedule_next_review,
+    update_easy_streak,
 )
 from app.seed_data import SAMPLE_GRAMMAR, SAMPLE_WORDS
 from app.selection import (
@@ -608,6 +617,8 @@ def serve_queued_card(db: Session, user_id: str, item: PracticeQueueItem) -> Pra
             if token.is_new and (token.dict_form or token.surface) not in known_surfaces
         ]
 
+    easy_streak = int(item.easy_streak or 0)
+    last_rating = item.last_rating if item.last_rating in {"easy", "okay", "difficult"} else None
     return PracticeCard(
         id=f"queue-{item.id}",
         direction=item.direction if item.direction in {"jp_to_en", "en_to_jp"} else "jp_to_en",  # type: ignore[arg-type]
@@ -621,6 +632,11 @@ def serve_queued_card(db: Session, user_id: str, item: PracticeQueueItem) -> Pra
         grammar_pattern=item.grammar_pattern,
         note=item.notes,
         focus_words=practiced,
+        last_rating=last_rating,  # type: ignore[arg-type]
+        easy_streak=easy_streak,
+        review_count=int(item.review_count or 0),
+        next_review_at=item.next_review_at,
+        suggest_retire=easy_streak >= EASY_STREAK_RETIRE_THRESHOLD,
     )
 
 
@@ -644,17 +660,48 @@ def _empty_queue_error(mode: str) -> HTTPException:
     )
 
 
-def pick_pool_item(
-    pool: list[PracticeQueueItem], exclude_id: int | None = None
-) -> PracticeQueueItem:
-    if not pool:
-        raise ValueError("practice pool is empty")
-    if exclude_id is None or len(pool) == 1:
-        return random.choice(pool)
-    candidates = [item for item in pool if item.id != exclude_id]
-    if not candidates:
-        return pool[0]
-    return random.choice(candidates)
+def rate_practice_card(db: Session, user_id: str, queue_item_id: int, rating: Rating) -> dict:
+    item = db.scalar(
+        select(PracticeQueueItem).where(
+            PracticeQueueItem.id == queue_item_id,
+            PracticeQueueItem.user_id == user_id,
+        )
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="Practice queue item not found")
+
+    now = datetime.now(timezone.utc)
+    easy_streak = update_easy_streak(int(item.easy_streak or 0), rating)
+    next_review_at = schedule_next_review(rating, easy_streak, now=now)
+
+    item.last_rating = rating
+    item.easy_streak = easy_streak
+    item.review_count = int(item.review_count or 0) + 1
+    item.next_review_at = next_review_at
+
+    db.add(
+        ReviewHistory(
+            user_id=user_id,
+            queue_item_id=item.id,
+            rating=rating,
+            direction=item.direction,
+            politeness=item.politeness,
+            grammar_name=item.grammar_name,
+            reviewed_at=now,
+        )
+    )
+    db.commit()
+    db.refresh(item)
+
+    return {
+        "queue_item_id": item.id,
+        "rating": rating,
+        "last_rating": rating,
+        "easy_streak": easy_streak,
+        "review_count": item.review_count,
+        "next_review_at": next_review_at,
+        "suggest_retire": easy_streak >= EASY_STREAK_RETIRE_THRESHOLD,
+    }
 
 
 def next_practice_card(
@@ -673,6 +720,141 @@ def next_practice_card(
             raise _empty_queue_error(mode)
 
     return generate_practice_card(db, user_id)
+
+
+def _rating_counts(rows: list[ReviewHistory]) -> dict:
+    counts = {"easy": 0, "okay": 0, "difficult": 0, "total": len(rows)}
+    for row in rows:
+        if row.rating in counts:
+            counts[row.rating] += 1
+    return counts
+
+
+def _bucket_stats(
+    rows: list[ReviewHistory],
+    key_fn,
+    label_fn,
+    *,
+    include_empty: list[tuple[str, str]] | None = None,
+) -> list[dict]:
+    grouped: dict[str, list[ReviewHistory]] = defaultdict(list)
+    labels: dict[str, str] = {}
+    for row in rows:
+        key = key_fn(row)
+        if not key:
+            continue
+        grouped[key].append(row)
+        labels[key] = label_fn(row, key)
+
+    keys = list(grouped.keys())
+    if include_empty:
+        for key, label in include_empty:
+            labels.setdefault(key, label)
+            if key not in keys:
+                keys.append(key)
+
+    buckets: list[dict] = []
+    for key in keys:
+        group = grouped.get(key, [])
+        easy = sum(1 for row in group if row.rating == "easy")
+        okay = sum(1 for row in group if row.rating == "okay")
+        difficult = sum(1 for row in group if row.rating == "difficult")
+        reviews = len(group)
+        buckets.append(
+            {
+                "key": key,
+                "label": labels[key],
+                "reviews": reviews,
+                "easy": easy,
+                "okay": okay,
+                "difficult": difficult,
+                "difficult_rate": (difficult / reviews) if reviews else 0.0,
+            }
+        )
+    buckets.sort(key=lambda bucket: (-bucket["difficult_rate"], -bucket["difficult"], bucket["label"]))
+    return buckets
+
+
+def _list_reviews(db: Session, user_id: str) -> list[ReviewHistory]:
+    return list(
+        db.scalars(
+            select(ReviewHistory)
+            .where(ReviewHistory.user_id == user_id)
+            .order_by(ReviewHistory.reviewed_at.desc(), ReviewHistory.id.desc())
+        )
+    )
+
+
+def practice_due_count(db: Session, user_id: str) -> int:
+    now = datetime.now(timezone.utc)
+    return sum(1 for item in list_practice_pool(db, user_id) if is_due(item, now=now))
+
+
+def get_practice_stats(db: Session, user_id: str) -> dict:
+    rows = _list_reviews(db, user_id)
+    now = datetime.now(timezone.utc)
+    start_today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    start_week = now - timedelta(days=7)
+
+    def _at(row: ReviewHistory) -> datetime:
+        return _aware(row.reviewed_at)
+
+    today_rows = [row for row in rows if _at(row) >= start_today]
+    week_rows = [row for row in rows if _at(row) >= start_week]
+
+    direction_labels = {
+        "jp_to_en": "JP → EN",
+        "en_to_jp": "EN → JP",
+    }
+    politeness_labels = {
+        "plain": "Plain",
+        "polite": "Polite",
+    }
+
+    return {
+        "reviews_today": len(today_rows),
+        "reviews_last_7_days": len(week_rows),
+        "reviews_all_time": len(rows),
+        "ratings": _rating_counts(rows),
+        "by_direction": _bucket_stats(
+            rows,
+            lambda row: row.direction,
+            lambda _row, key: direction_labels.get(key, key),
+            include_empty=[("jp_to_en", "JP → EN"), ("en_to_jp", "EN → JP")],
+        ),
+        "by_politeness": _bucket_stats(
+            rows,
+            lambda row: row.politeness,
+            lambda _row, key: politeness_labels.get(key, key),
+            include_empty=[("plain", "Plain"), ("polite", "Polite")],
+        ),
+        "by_grammar": _bucket_stats(
+            rows,
+            lambda row: (row.grammar_name or "").strip(),
+            lambda row, key: key or (row.grammar_name or "Unknown"),
+        ),
+        "pool_count": practice_pool_count(db, user_id),
+        "due_count": practice_due_count(db, user_id),
+    }
+
+
+def _weak_spot_items(buckets: list[dict], *, limit: int = 5) -> list[dict]:
+    ranked = [
+        bucket
+        for bucket in buckets
+        if bucket["reviews"] > 0 and (bucket["difficult"] > 0 or bucket["difficult_rate"] > 0)
+    ]
+    ranked.sort(key=lambda bucket: (-bucket["difficult_rate"], -bucket["difficult"], -bucket["reviews"]))
+    return [
+        {
+            "key": bucket["key"],
+            "label": bucket["label"],
+            "reviews": bucket["reviews"],
+            "difficult": bucket["difficult"],
+            "difficult_rate": round(bucket["difficult_rate"], 3),
+        }
+        for bucket in ranked[:limit]
+    ]
 
 
 def upsert_agent_words(db: Session, user_id: str, words: list[AgentWordIn]) -> dict:
@@ -720,6 +902,7 @@ def agent_context(db: Session, user_id: str) -> dict:
     )
     grammar = [point for point in list_grammar(db, user_id) if point.active]
     settings = get_or_create_settings(db, user_id)
+    stats = get_practice_stats(db, user_id)
     return {
         "vocabulary": [
             {
@@ -742,6 +925,17 @@ def agent_context(db: Session, user_id: str) -> dict:
             "generation_mode": settings.generation_mode or "auto",
         },
         "queue_count": practice_pool_count(db, user_id),
+        "review_stats": {
+            "reviews_today": stats["reviews_today"],
+            "reviews_last_7_days": stats["reviews_last_7_days"],
+            "reviews_all_time": stats["reviews_all_time"],
+            "ratings": stats["ratings"],
+        },
+        "weak_spots": {
+            "grammar": _weak_spot_items(stats["by_grammar"]),
+            "directions": _weak_spot_items(stats["by_direction"]),
+            "politeness": _weak_spot_items(stats["by_politeness"]),
+        },
         "batch_schema": QUEUE_BATCH_SCHEMA,
         "example_payload": QUEUE_EXAMPLE_PAYLOAD,
     }
