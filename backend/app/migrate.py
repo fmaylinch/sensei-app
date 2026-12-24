@@ -7,7 +7,8 @@ from sqlalchemy.exc import ProgrammingError
 from app.models import LEGACY_USER_ID
 
 USER_TABLES = ("words", "grammar_points", "practice_queue", "app_settings")
-_EXPECTED_TABLES = (*USER_TABLES, "user_api_tokens")
+_EXPECTED_TABLES = (*USER_TABLES, "user_api_tokens", "review_history")
+_PRACTICE_SRS_COLUMNS = ("next_review_at", "last_rating", "easy_streak", "review_count")
 
 # Arbitrary but stable key so concurrent Vercel cold starts serialize schema work.
 # Must use pg_advisory_xact_lock (transaction-scoped), never session-level
@@ -24,9 +25,10 @@ _POSTGRES_SCHEMA_NEEDS_WORK_SQL = text(
         FROM information_schema.tables
         WHERE table_schema = 'public'
           AND table_name IN (
-            'words', 'grammar_points', 'practice_queue', 'app_settings', 'user_api_tokens'
+            'words', 'grammar_points', 'practice_queue', 'app_settings',
+            'user_api_tokens', 'review_history'
           )
-      ) < 5
+      ) < 6
       OR NOT EXISTS (
         SELECT 1
         FROM information_schema.columns
@@ -34,6 +36,15 @@ _POSTGRES_SCHEMA_NEEDS_WORK_SQL = text(
           AND table_name = 'app_settings'
           AND column_name = 'generation_mode'
       )
+      OR (
+        SELECT COUNT(*)::int
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'practice_queue'
+          AND column_name IN (
+            'next_review_at', 'last_rating', 'easy_streak', 'review_count'
+          )
+      ) < 4
       OR (
         SELECT COUNT(*)::int
         FROM information_schema.columns
@@ -151,6 +162,13 @@ def _sqlite_schema_needs_work(engine: Engine) -> bool:
     if _needs_consumed_at_clear(engine):
         return True
 
+    if "review_history" not in tables:
+        return True
+
+    practice_columns = _columns(engine, "practice_queue")
+    if not set(_PRACTICE_SRS_COLUMNS).issubset(practice_columns):
+        return True
+
     return False
 
 
@@ -237,6 +255,8 @@ def _migrate_schema_unlocked(engine: Engine) -> None:
     _replace_unique_constraints(engine)
     _ensure_user_id_indexes(engine)
     _clear_practice_queue_consumed_at(engine)
+    _ensure_practice_srs_columns(engine)
+    _ensure_review_history_table(engine)
 
 
 def ensure_schema(engine: Engine) -> None:
@@ -685,3 +705,80 @@ def _clear_practice_queue_consumed_at(engine: Engine) -> None:
         connection.execute(
             text("UPDATE practice_queue SET consumed_at = NULL WHERE consumed_at IS NOT NULL")
         )
+
+
+def _ensure_practice_srs_columns(engine: Engine) -> None:
+    if "practice_queue" not in _table_names(engine):
+        return
+    existing = _columns(engine, "practice_queue")
+    dialect = engine.dialect.name
+    additions = [
+        ("next_review_at", "TIMESTAMP" if dialect == "sqlite" else "TIMESTAMPTZ"),
+        ("last_rating", "VARCHAR(16)"),
+        ("easy_streak", "INTEGER NOT NULL DEFAULT 0"),
+        ("review_count", "INTEGER NOT NULL DEFAULT 0"),
+    ]
+    for column_name, column_type in additions:
+        if column_name in existing:
+            continue
+        with engine.begin() as connection:
+            if dialect == "sqlite":
+                connection.execute(
+                    text(f"ALTER TABLE practice_queue ADD COLUMN {column_name} {column_type}")
+                )
+            else:
+                connection.execute(
+                    text(
+                        f"ALTER TABLE practice_queue ADD COLUMN IF NOT EXISTS "
+                        f"{column_name} {column_type}"
+                    )
+                )
+
+
+def _ensure_review_history_table(engine: Engine) -> None:
+    if "review_history" in _table_names(engine):
+        return
+    dialect = engine.dialect.name
+    timestamp = "TIMESTAMP" if dialect == "sqlite" else "TIMESTAMPTZ"
+    serial = "INTEGER PRIMARY KEY" if dialect == "sqlite" else "SERIAL PRIMARY KEY"
+    fk = (
+        "REFERENCES practice_queue(id) ON DELETE SET NULL"
+        if "practice_queue" in _table_names(engine)
+        else ""
+    )
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                f"""
+                CREATE TABLE IF NOT EXISTS review_history (
+                    id {serial},
+                    user_id VARCHAR(64) NOT NULL,
+                    queue_item_id INTEGER {fk},
+                    rating VARCHAR(16) NOT NULL,
+                    direction VARCHAR(32) NOT NULL,
+                    politeness VARCHAR(16) NOT NULL,
+                    grammar_name VARCHAR(160),
+                    reviewed_at {timestamp} NOT NULL
+                )
+                """
+            )
+        )
+        connection.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_review_history_user_id "
+                "ON review_history (user_id)"
+            )
+        )
+        connection.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_review_history_queue_item_id "
+                "ON review_history (queue_item_id)"
+            )
+        )
+        connection.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_review_history_reviewed_at "
+                "ON review_history (reviewed_at)"
+            )
+        )
+

@@ -13,7 +13,10 @@ import type {
   GrammarPoint,
   PolitenessStyle,
   PracticeCard,
+  PracticeStats,
   QueueWriteResult,
+  RateResult,
+  Rating,
   SessionUser,
   Settings,
   Tab,
@@ -102,7 +105,14 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "practice", label: "Practice" },
   { id: "words", label: "Words" },
   { id: "grammar", label: "Grammar" },
+  { id: "stats", label: "Stats" },
   { id: "settings", label: "Settings" },
+];
+
+const RATING_OPTIONS: { id: Rating; label: string }[] = [
+  { id: "difficult", label: "Difficult" },
+  { id: "okay", label: "Okay" },
+  { id: "easy", label: "Easy" },
 ];
 
 function newWordRangeValue(min: number, max: number): string {
@@ -340,6 +350,7 @@ function SenseiApp({
           refreshGrammar={refreshGrammar}
         />
       )}
+      {dataReady && tab === "stats" && <StatsScreen setError={setError} active={tab === "stats"} />}
       {dataReady && tab === "settings" && settings && (
         <SettingsScreen
           settings={settings}
@@ -413,6 +424,9 @@ function PracticeScreen({
   const [showGrammarHint, setShowGrammarHint] = useState(false);
   const [answerAttempt, setAnswerAttempt] = useState("");
   const [copiedFeedback, setCopiedFeedback] = useState(false);
+  const [selectedRating, setSelectedRating] = useState<Rating | null>(null);
+  const [suggestRetire, setSuggestRetire] = useState(false);
+  const [ratingBusy, setRatingBusy] = useState(false);
 
   useEffect(() => {
     if (!settings) return;
@@ -427,6 +441,14 @@ function PracticeScreen({
     return () => window.clearTimeout(timer);
   }, [copiedFeedback]);
 
+  const resetCardExtras = () => {
+    setSelected(null);
+    setAnswerAttempt("");
+    setCopiedFeedback(false);
+    setSelectedRating(null);
+    setSuggestRetire(false);
+  };
+
   const loadNext = async (excludeId?: number | null) => {
     setBusy(true);
     setError("");
@@ -439,15 +461,42 @@ function PracticeScreen({
       const next = await api.post<PracticeCard>(path);
       setCard(next);
       setRevealed(false);
-      setSelected(null);
-      setAnswerAttempt("");
-      setCopiedFeedback(false);
+      resetCardExtras();
+      setSuggestRetire(Boolean(next.suggest_retire));
       await refreshSettings();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not generate a sentence");
       await refreshSettings().catch(() => undefined);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const rateCard = async (rating: Rating) => {
+    if (!card) return;
+    const queueId = queueItemIdFromCard(card);
+    if (queueId === null) return;
+    setRatingBusy(true);
+    setError("");
+    try {
+      const result = await api.post<RateResult>("/api/practice/rate", {
+        queue_item_id: queueId,
+        rating,
+      });
+      setSelectedRating(result.rating);
+      setSuggestRetire(result.suggest_retire);
+      setCard({
+        ...card,
+        last_rating: result.last_rating,
+        easy_streak: result.easy_streak,
+        review_count: result.review_count,
+        next_review_at: result.next_review_at,
+        suggest_retire: result.suggest_retire,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save rating");
+    } finally {
+      setRatingBusy(false);
     }
   };
 
@@ -643,6 +692,42 @@ function PracticeScreen({
                     </p>
                   )}
                   {card.note && <p className="muted">{card.note}</p>}
+
+                  {queueItemIdFromCard(card) !== null && (
+                    <div className="rating-block">
+                      <span className="caption">How was this sentence?</span>
+                      <div className="rating-row" role="group" aria-label="Card difficulty rating">
+                        {RATING_OPTIONS.map((option) => (
+                          <button
+                            key={option.id}
+                            type="button"
+                            className={`rating-btn ${option.id}${selectedRating === option.id ? " selected" : ""}`}
+                            disabled={busy || ratingBusy}
+                            onClick={() => rateCard(option.id)}
+                          >
+                            {option.label}
+                          </button>
+                        ))}
+                      </div>
+                      {selectedRating && (
+                        <p className="caption rating-saved">
+                          Saved as {selectedRating}. Tap Next when you are ready.
+                        </p>
+                      )}
+                      {suggestRetire && (
+                        <div className="retire-nudge">
+                          <p>Several Easy ratings in a row — retire it to keep the pool fresh?</p>
+                          <button
+                            className="btn quiet"
+                            disabled={busy || ratingBusy}
+                            onClick={deleteCurrentSentence}
+                          >
+                            Retire card
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -702,6 +787,145 @@ function PracticeScreen({
           )}
         </div>
       )}
+    </section>
+  );
+}
+
+function formatRate(rate: number): string {
+  return `${Math.round(rate * 100)}%`;
+}
+
+function StatsScreen({ setError, active }: { setError: (value: string) => void; active: boolean }) {
+  const [stats, setStats] = useState<PracticeStats | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false;
+    const load = async () => {
+      setLoading(true);
+      try {
+        const next = await api.get<PracticeStats>("/api/practice/stats");
+        if (!cancelled) {
+          setStats(next);
+          setError("");
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Could not load stats");
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [active, setError]);
+
+  if (loading && !stats) {
+    return (
+      <section className="stack">
+        <p className="muted">Loading stats…</p>
+      </section>
+    );
+  }
+
+  if (!stats) {
+    return (
+      <section className="stack">
+        <p className="muted">No review stats yet. Rate a few practice cards to see progress here.</p>
+      </section>
+    );
+  }
+
+  return (
+    <section className="stack stats-screen">
+      <div className="stats-summary">
+        <div className="stat-tile">
+          <strong>{stats.reviews_today}</strong>
+          <span>Today</span>
+        </div>
+        <div className="stat-tile">
+          <strong>{stats.reviews_last_7_days}</strong>
+          <span>Last 7 days</span>
+        </div>
+        <div className="stat-tile">
+          <strong>{stats.reviews_all_time}</strong>
+          <span>All time</span>
+        </div>
+      </div>
+
+      <div className="panel stack">
+        <h3 className="section-title">Ratings</h3>
+        <div className="rating-breakdown">
+          <span className="rating-chip difficult">Difficult {stats.ratings.difficult}</span>
+          <span className="rating-chip okay">Okay {stats.ratings.okay}</span>
+          <span className="rating-chip easy">Easy {stats.ratings.easy}</span>
+        </div>
+        <p className="muted">
+          Pool {stats.pool_count} · Due now {stats.due_count}
+        </p>
+      </div>
+
+      <div className="panel stack">
+        <h3 className="section-title">By direction</h3>
+        {stats.by_direction.map((bucket) => (
+          <div className="stats-row" key={bucket.key}>
+            <div>
+              <strong>{bucket.label}</strong>
+              <div className="muted">{bucket.reviews} reviews</div>
+            </div>
+            <div className="stats-row-meta">
+              <span>D {bucket.difficult}</span>
+              <span>O {bucket.okay}</span>
+              <span>E {bucket.easy}</span>
+              <span className="badge">{formatRate(bucket.difficult_rate)} hard</span>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="panel stack">
+        <h3 className="section-title">By politeness</h3>
+        {stats.by_politeness.map((bucket) => (
+          <div className="stats-row" key={bucket.key}>
+            <div>
+              <strong>{bucket.label}</strong>
+              <div className="muted">{bucket.reviews} reviews</div>
+            </div>
+            <div className="stats-row-meta">
+              <span>D {bucket.difficult}</span>
+              <span>O {bucket.okay}</span>
+              <span>E {bucket.easy}</span>
+              <span className="badge">{formatRate(bucket.difficult_rate)} hard</span>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="panel stack">
+        <h3 className="section-title">Grammar weak spots</h3>
+        {stats.by_grammar.length === 0 ? (
+          <p className="muted">No grammar-tagged reviews yet.</p>
+        ) : (
+          stats.by_grammar.map((bucket) => (
+            <div className="stats-row" key={bucket.key}>
+              <div>
+                <strong>{bucket.label}</strong>
+                <div className="muted">{bucket.reviews} reviews</div>
+              </div>
+              <div className="stats-row-meta">
+                <span>D {bucket.difficult}</span>
+                <span>O {bucket.okay}</span>
+                <span>E {bucket.easy}</span>
+                <span className="badge">{formatRate(bucket.difficult_rate)} hard</span>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
     </section>
   );
 }
@@ -1322,7 +1546,8 @@ function AgentTokensPanel({ setError }: { setError: (value: string) => void }) {
       `Base URL: ${origin}`,
       `Authorization: Bearer ${token}`,
       "or X-API-Key: " + token,
-      `1. GET ${origin}/api/agent/context`,
+      `1. GET ${origin}/api/agent/context — read vocabulary, active grammar, settings, review_stats, and weak_spots.`,
+      "Prefer generating sentences that target weak_spots (hardest grammar points, directions, and politeness styles with high Difficult rates).",
       `2. POST ${origin}/api/practice/queue with JSON { "items": [ ... ] }`,
       `3. POST ${origin}/api/agent/words to add pre-filled vocabulary`,
       "Declare every content word in each sentence that is not already in the user's vocabulary in new_words (surface, reading, meaning, part_of_speech, dict_form, dict_reading) and mark matching tokens with \"is_new\": true.",
@@ -1412,8 +1637,8 @@ function ImportBatchPanel({
     const origin = window.location.origin;
     const prompt = [
       "You are helping me practice Japanese with the Sensei app.",
-      `1. GET ${origin}/api/agent/context and read vocabulary, active grammar, settings, and batch_schema.`,
-      "2. Generate 10 practice sentences that reuse my known words, follow the current direction/politeness settings, and introduce 1-2 natural new words.",
+      `1. GET ${origin}/api/agent/context and read vocabulary, active grammar, settings, review_stats, weak_spots, and batch_schema.`,
+      "2. Generate 10 practice sentences that reuse my known words, follow the current direction/politeness settings, introduce 1-2 natural new words, and focus on weak_spots (grammar, direction, and politeness with high Difficult rates).",
       `3. POST ${origin}/api/practice/queue with JSON matching batch_schema: { \"items\": [ ... ] }.`,
       "Every content word in a sentence that is not already in the user's vocabulary must be declared in new_words with surface, reading, meaning, part_of_speech, dict_form, and dict_reading, and marked with \"is_new\": true in tokens.",
       "The API validates that all kanji in each sentence appear in either the user's vocabulary or new_words.",

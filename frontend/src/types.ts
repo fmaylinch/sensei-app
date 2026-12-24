@@ -1,9 +1,10 @@
-export type Tab = "practice" | "words" | "grammar" | "settings";
+export type Tab = "practice" | "words" | "grammar" | "stats" | "settings";
 export type DirectionMode = "alternating" | "jp_to_en" | "en_to_jp";
 export type PracticeDirection = "jp_to_en" | "en_to_jp";
 export type PolitenessStyle = "mixed" | "polite" | "plain";
 export type Politeness = "plain" | "polite";
 export type GenerationMode = "auto" | "queue_only" | "live_api";
+export type Rating = "easy" | "okay" | "difficult";
 
 export interface Word {
   id: number;
@@ -70,6 +71,50 @@ export interface PracticeCard {
   grammar_pattern: string | null;
   note: string | null;
   focus_words: string[];
+  last_rating?: Rating | null;
+  easy_streak?: number;
+  review_count?: number;
+  next_review_at?: string | null;
+  suggest_retire?: boolean;
+}
+
+export interface RateResult {
+  queue_item_id: number;
+  rating: Rating;
+  last_rating: Rating;
+  easy_streak: number;
+  review_count: number;
+  next_review_at: string;
+  suggest_retire: boolean;
+}
+
+export interface RatingCounts {
+  easy: number;
+  okay: number;
+  difficult: number;
+  total: number;
+}
+
+export interface StatsBucket {
+  key: string;
+  label: string;
+  reviews: number;
+  easy: number;
+  okay: number;
+  difficult: number;
+  difficult_rate: number;
+}
+
+export interface PracticeStats {
+  reviews_today: number;
+  reviews_last_7_days: number;
+  reviews_all_time: number;
+  ratings: RatingCounts;
+  by_direction: StatsBucket[];
+  by_politeness: StatsBucket[];
+  by_grammar: StatsBucket[];
+  pool_count: number;
+  due_count: number;
 }
 
 export interface WordImportResult {

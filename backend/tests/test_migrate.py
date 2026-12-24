@@ -413,6 +413,9 @@ def test_ensure_schema_idempotent(tmp_path, monkeypatch):
     tables = set(inspect(engine).get_table_names())
     assert "words" in tables
     assert "user_api_tokens" in tables
+    assert "review_history" in tables
     columns = {column["name"] for column in inspect(engine).get_columns("words")}
     assert "user_id" in columns
+    practice_columns = {column["name"] for column in inspect(engine).get_columns("practice_queue")}
+    assert {"next_review_at", "last_rating", "easy_streak", "review_count"}.issubset(practice_columns)
     assert _schema_needs_work(engine) is False
