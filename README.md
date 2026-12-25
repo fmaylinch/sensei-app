@@ -94,6 +94,12 @@ Neon Auth JWTs expire after 15 minutes. The frontend fetches a fresh token from 
 
 Existing v1 rows are migrated in place and claimed by the first signed-in user who has no study data yet.
 
+## Customizing agent prompts
+
+Open **Settings → Edit agent prompts** to edit the text used by **Copy Agent Prompt**, **Copy agent instructions**, and **Copy for LLM**. Expand a prompt, tap a placeholder to insert it, then preview and save. **Restore default** takes effect when you save. Only customized templates are stored with your account.
+
+Sensei fills in `{{base_url}}` from the current site and practice fields such as `{{sentence}}`, `{{attempt}}`, and `{{reference}}` from the current card. In agent instructions, `{{token}}` uses a newly generated token while it is visible and falls back to `sensei_YOUR_TOKEN` otherwise. The preview always uses the fallback. Never paste credentials into a template.
+
 ## Agent / Queue API
 
 External agents fetch study context and push ready-made sentences for the token owner's account. Send either header:

@@ -405,6 +405,7 @@ def test_idempotent_migration_on_existing_v1_schema(tmp_path, monkeypatch):
         assert "user_id" in columns
 
     with engine.begin() as connection:
+        assert connection.execute(text("SELECT prompt_templates FROM app_settings")).one() == (None,)
         word_user = connection.execute(text("SELECT user_id, surface FROM words")).one()
         assert word_user[0] == "legacy"
         assert word_user[1] == "聞く"
@@ -426,3 +427,15 @@ def test_idempotent_migration_on_existing_v1_schema(tmp_path, monkeypatch):
         assert count == 3
 
     get_settings.cache_clear()
+
+
+def test_prompt_templates_are_personal_and_session_managed(client, monkeypatch):
+    _enable_mocked_auth(monkeypatch)
+    templates = {"instructions": "Use {{base_url}} with {{token}}"}
+    url = "/api/settings"
+    client.put(url, json={"prompt_templates": templates}, headers=USER_A)
+    assert client.get(url, headers=USER_B).json()["prompt_templates"] == {}
+    token = client.post("/api/tokens", json={"name": "Agent"}, headers=USER_A).json()["token"]
+    response = client.put(url, json={"prompt_templates": {}}, headers={"X-API-Key": token})
+    assert response.status_code == 403
+    assert client.get(url, headers=USER_A).json()["prompt_templates"] == templates

@@ -74,6 +74,7 @@ class AppSettings(Base):
     new_words_max: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
     llm_model_override: Mapped[str | None] = mapped_column(String(160))
     last_direction: Mapped[str | None] = mapped_column(String(32))
+    prompt_templates: Mapped[dict[str, str] | None] = mapped_column(JSON, nullable=True)
     generation_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="auto")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./api";
 import { authClient, authEnabled, clearCachedToken } from "./auth";
 import { AuthScreen } from "./AuthScreen";
+import { PromptEditor } from "./PromptEditor";
+import { renderPrompt, feedbackValues, type PromptTemplates } from "./prompts";
 import { copyText } from "./clipboard";
 import { diffEnglish, diffJapanese, type DiffResult, type DiffSegment } from "./diff";
 import { JapaneseSentence } from "./JapaneseSentence";
@@ -70,35 +72,6 @@ function DiffSegmentSpan({ segment, spaced }: { segment: DiffSegment; spaced: bo
       <span className={`diff-seg diff-${segment.kind}`}>{segment.text}</span>
     </>
   );
-}
-
-function buildFeedbackPrompt(card: PracticeCard, attempt: string): string {
-  const directionLabel =
-    card.direction === "jp_to_en" ? "Japanese → English" : "English → Japanese";
-  const politenessLabel = card.politeness === "polite" ? "polite" : "plain";
-  const promptSentence = card.direction === "jp_to_en" ? card.japanese : card.english;
-  const referenceAnswer = card.direction === "jp_to_en" ? card.english : card.japanese;
-  const trimmed = attempt.trim();
-  const attemptBlock = trimmed
-    ? `My attempt:\n${trimmed}`
-    : "My attempt:\n(I have not written an attempt yet — please explain the sentence and its translation.)";
-  const grammarBlock =
-    card.grammar_name || card.grammar_pattern
-      ? `Grammar point: ${[card.grammar_name, card.grammar_pattern].filter(Boolean).join(" · ")}`
-      : null;
-
-  return [
-    "I'm practicing Japanese. Please review this practice card.",
-    `Direction: ${directionLabel}`,
-    `Politeness: ${politenessLabel}`,
-    `Prompt sentence:\n${promptSentence}`,
-    attemptBlock,
-    `Reference answer:\n${referenceAnswer}`,
-    grammarBlock,
-    "Is my answer natural and accurate? Explain any mistakes or nuance differences concisely.",
-  ]
-    .filter((line): line is string => Boolean(line))
-    .join("\n\n");
 }
 
 const TABS: { id: Tab; label: string }[] = [
@@ -503,7 +476,7 @@ function PracticeScreen({
   const copyFeedbackPrompt = async () => {
     if (!card) return;
     setError("");
-    const ok = await copyText(buildFeedbackPrompt(card, answerAttempt));
+    const ok = await copyText(renderPrompt("feedback", settings?.prompt_templates, feedbackValues(card, answerAttempt)));
     if (ok) {
       setCopiedFeedback(true);
     } else {
@@ -566,7 +539,7 @@ function PracticeScreen({
               {settings.generation_mode === "queue_only" ? "" : " and no LLM API key is configured"}.
               Import a JSON batch or copy the agent prompt to generate sentences elsewhere.
             </p>
-            <ImportBatchPanel setError={setError} refreshSettings={refreshSettings} />
+            <ImportBatchPanel templates={settings.prompt_templates} setError={setError} refreshSettings={refreshSettings} />
           </div>
         )}
 
@@ -1347,6 +1320,8 @@ function SettingsScreen({
         <p className="section-copy">Study defaults and the currently configured language model.</p>
       </div>
 
+      <PromptEditor templates={settings.prompt_templates} onSaved={setSettings} />
+
       <div className="settings-card stack">
         <label className="toggle">
           Show furigana by default
@@ -1440,11 +1415,11 @@ function SettingsScreen({
           {settings.llm_configured ? "yes" : "no"}. Pool: {settings.queue_count}. Swap providers by changing LLM_MODEL
           and the matching API key.
         </p>
-        <ImportBatchPanel setError={setError} refreshSettings={refreshSettings} />
+        <ImportBatchPanel templates={settings.prompt_templates} setError={setError} refreshSettings={refreshSettings} />
       </div>
 
       <AccountPanel user={user} onSignOut={onSignOut} setError={setError} />
-      <AgentTokensPanel setError={setError} />
+      <AgentTokensPanel templates={settings.prompt_templates} setError={setError} />
     </section>
   );
 }
@@ -1498,7 +1473,13 @@ function AccountPanel({
   );
 }
 
-function AgentTokensPanel({ setError }: { setError: (value: string) => void }) {
+function AgentTokensPanel({
+  setError,
+  templates,
+}: {
+  setError: (value: string) => void;
+  templates: PromptTemplates;
+}) {
   const [tokens, setTokens] = useState<ApiToken[]>([]);
   const [name, setName] = useState("Grok Bot");
   const [created, setCreated] = useState<ApiTokenCreated | null>(null);
@@ -1538,22 +1519,8 @@ function AgentTokensPanel({ setError }: { setError: (value: string) => void }) {
     }
   };
 
-  const agentSnippet = () => {
-    const origin = window.location.origin;
-    const token = created?.token || "sensei_YOUR_TOKEN";
-    return [
-      "You are helping me practice Japanese with the Sensei app.",
-      `Base URL: ${origin}`,
-      `Authorization: Bearer ${token}`,
-      "or X-API-Key: " + token,
-      `1. GET ${origin}/api/agent/context — read vocabulary, active grammar, settings, review_stats, and weak_spots.`,
-      "Prefer generating sentences that target weak_spots (hardest grammar points, directions, and politeness styles with high Difficult rates).",
-      `2. POST ${origin}/api/practice/queue with JSON { "items": [ ... ] }`,
-      `3. POST ${origin}/api/agent/words to add pre-filled vocabulary`,
-      "Declare every content word in each sentence that is not already in the user's vocabulary in new_words (surface, reading, meaning, part_of_speech, dict_form, dict_reading) and mark matching tokens with \"is_new\": true.",
-      "The API validates that every kanji in each sentence appears in either the user's vocabulary or new_words.",
-    ].join("\n");
-  };
+  const agentSnippet = () =>
+    renderPrompt("instructions", templates, created ? { token: created.token } : {});
 
   return (
     <div className="settings-card stack">
@@ -1623,9 +1590,11 @@ function AgentTokensPanel({ setError }: { setError: (value: string) => void }) {
 }
 
 function ImportBatchPanel({
+  templates,
   setError,
   refreshSettings,
 }: {
+  templates: PromptTemplates;
   setError: (value: string) => void;
   refreshSettings: () => Promise<void>;
 }) {
@@ -1634,16 +1603,7 @@ function ImportBatchPanel({
   const [message, setMessage] = useState("");
 
   const copyPrompt = async () => {
-    const origin = window.location.origin;
-    const prompt = [
-      "You are helping me practice Japanese with the Sensei app.",
-      `1. GET ${origin}/api/agent/context and read vocabulary, active grammar, settings, review_stats, weak_spots, and batch_schema.`,
-      "2. Generate 10 practice sentences that reuse my known words, follow the current direction/politeness settings, introduce 1-2 natural new words, and focus on weak_spots (grammar, direction, and politeness with high Difficult rates).",
-      `3. POST ${origin}/api/practice/queue with JSON matching batch_schema: { \"items\": [ ... ] }.`,
-      "Every content word in a sentence that is not already in the user's vocabulary must be declared in new_words with surface, reading, meaning, part_of_speech, dict_form, and dict_reading, and marked with \"is_new\": true in tokens.",
-      "The API validates that all kanji in each sentence appear in either the user's vocabulary or new_words.",
-      "Send Authorization: Bearer <personal Sensei token> or X-API-Key: <personal Sensei token>. Generate the token in Settings.",
-    ].join("\n");
+    const prompt = renderPrompt("batch", templates);
     try {
       await navigator.clipboard.writeText(prompt);
       setMessage("Copied agent prompt.");

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, get_current_user
@@ -23,4 +23,7 @@ def put_settings(
     db: Session = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ) -> SettingsOut:
+    # Agents must not rewrite instructions that may later include a fresh token.
+    if "prompt_templates" in payload.model_fields_set and user.auth_method == "api_token":
+        raise HTTPException(status_code=403, detail="Editing prompts requires a signed-in session")
     return SettingsOut.model_validate(update_settings(db, user.id, payload))

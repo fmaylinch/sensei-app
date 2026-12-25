@@ -1,3 +1,5 @@
+import type { PromptTemplates } from "./prompts";
+
 export type Tab = "practice" | "words" | "grammar" | "stats" | "settings";
 export type DirectionMode = "alternating" | "jp_to_en" | "en_to_jp";
 export type PracticeDirection = "jp_to_en" | "en_to_jp";
@@ -32,6 +34,7 @@ export interface GrammarPoint {
 }
 
 export interface Settings {
+  prompt_templates: PromptTemplates;
   furigana_default: boolean;
   politeness_hint_default: boolean;
   grammar_hint_default: boolean;

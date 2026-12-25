@@ -97,6 +97,7 @@ def settings_payload(db: Session, user_id: str) -> dict:
     env_model = get_settings().llm_model
     override = row.llm_model_override
     return {
+        "prompt_templates": row.prompt_templates or {},
         "furigana_default": row.furigana_default,
         "politeness_hint_default": row.politeness_hint_default,
         "grammar_hint_default": row.grammar_hint_default,
