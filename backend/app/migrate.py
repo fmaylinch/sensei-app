@@ -29,13 +29,13 @@ _POSTGRES_SCHEMA_NEEDS_WORK_SQL = text(
             'user_api_tokens', 'review_history'
           )
       ) < 6
-      OR NOT EXISTS (
-        SELECT 1
+      OR (
+        SELECT COUNT(*)::int
         FROM information_schema.columns
         WHERE table_schema = 'public'
           AND table_name = 'app_settings'
-          AND column_name = 'generation_mode'
-      )
+          AND column_name IN ('generation_mode', 'prompt_templates')
+      ) < 2
       OR (
         SELECT COUNT(*)::int
         FROM information_schema.columns
@@ -140,7 +140,7 @@ def _sqlite_schema_needs_work(engine: Engine) -> bool:
         return True
 
     app_columns = {column["name"] for column in inspector.get_columns("app_settings")}
-    if "generation_mode" not in app_columns:
+    if not {"generation_mode", "prompt_templates"}.issubset(app_columns):
         return True
 
     for table in USER_TABLES:
@@ -248,7 +248,7 @@ def migrate_schema(engine: Engine) -> None:
 
 
 def _migrate_schema_unlocked(engine: Engine) -> None:
-    _ensure_generation_mode_column(engine)
+    _ensure_settings_columns(engine)
     _ensure_user_id_columns(engine)
     _backfill_user_ids(engine)
     _ensure_user_api_tokens_table(engine)
@@ -303,18 +303,18 @@ def _column_info(engine: Engine, table: str, column: str) -> dict | None:
     return None
 
 
-def _ensure_generation_mode_column(engine: Engine) -> None:
+def _ensure_settings_columns(engine: Engine) -> None:
     if "app_settings" not in _table_names(engine):
         return
-    if "generation_mode" in _columns(engine, "app_settings"):
-        return
+    columns = _columns(engine, "app_settings")
     with engine.begin() as connection:
-        connection.execute(
-            text(
+        if "generation_mode" not in columns:
+            connection.execute(text(
                 "ALTER TABLE app_settings ADD COLUMN generation_mode VARCHAR(32) "
                 "DEFAULT 'auto' NOT NULL"
-            )
-        )
+            ))
+        if "prompt_templates" not in columns:
+            connection.execute(text("ALTER TABLE app_settings ADD COLUMN prompt_templates JSON"))
 
 
 def _ensure_user_id_columns(engine: Engine) -> None:
@@ -644,6 +644,7 @@ def _sqlite_rebuild_settings(engine: Engine) -> None:
                     new_words_max INTEGER NOT NULL,
                     llm_model_override VARCHAR(160),
                     last_direction VARCHAR(32),
+                    prompt_templates JSON,
                     generation_mode VARCHAR(32) NOT NULL DEFAULT 'auto',
                     updated_at TIMESTAMP NOT NULL,
                     UNIQUE (user_id)
@@ -657,14 +658,14 @@ def _sqlite_rebuild_settings(engine: Engine) -> None:
                 INSERT INTO app_settings_new (
                     id, user_id, furigana_default, politeness_hint_default, grammar_hint_default,
                     direction_mode, politeness_style, new_words_min, new_words_max,
-                    llm_model_override, last_direction, generation_mode, updated_at
+                    llm_model_override, last_direction, prompt_templates, generation_mode, updated_at
                 )
                 SELECT
                     id,
                     COALESCE(NULLIF(user_id, ''), 'legacy'),
                     furigana_default, politeness_hint_default, grammar_hint_default,
                     direction_mode, politeness_style, new_words_min, new_words_max,
-                    llm_model_override, last_direction, {generation_expr}, updated_at
+                    llm_model_override, last_direction, prompt_templates, {generation_expr}, updated_at
                 FROM app_settings
                 """
             )

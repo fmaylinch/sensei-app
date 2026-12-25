@@ -1,5 +1,6 @@
+import re
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -78,7 +79,14 @@ class GrammarUpdate(BaseModel):
     active: bool | None = None
 
 
+PromptTemplates = dict[
+    Literal["batch", "instructions", "feedback"],
+    Annotated[str, Field(min_length=1, max_length=12000, pattern=r"\S")],
+]
+
+
 class SettingsOut(BaseModel):
+    prompt_templates: PromptTemplates
     furigana_default: bool
     politeness_hint_default: bool
     grammar_hint_default: bool
@@ -98,6 +106,7 @@ class SettingsOut(BaseModel):
 
 
 class SettingsUpdate(BaseModel):
+    prompt_templates: PromptTemplates | None = None
     furigana_default: bool | None = None
     politeness_hint_default: bool | None = None
     grammar_hint_default: bool | None = None
@@ -107,6 +116,13 @@ class SettingsUpdate(BaseModel):
     new_words_max: int | None = Field(default=None, ge=0, le=3)
     llm_model_override: str | None = None
     generation_mode: GenerationMode | None = None
+
+    @field_validator("prompt_templates")
+    @classmethod
+    def reject_personal_tokens(cls, value: PromptTemplates | None) -> PromptTemplates | None:
+        if value and any(re.search(r"sensei_[A-Za-z0-9_-]{43}", text) for text in value.values()):
+            raise ValueError("Use a placeholder instead of saving a personal API token")
+        return value
 
     @field_validator("llm_model_override")
     @classmethod

@@ -752,3 +752,73 @@ textarea {
     padding: 32px 28px;
   }
 }
+
+.prompt-editor {
+  width: min(100%, 520px);
+  max-width: 100%;
+  max-height: 100dvh;
+  padding: 0;
+  background: var(--paper);
+  color: var(--ink);
+  border: none;
+  border-radius: var(--radius);
+  overscroll-behavior: contain;
+  scroll-padding-bottom: 90px;
+  overflow-wrap: anywhere;
+}
+
+.prompt-editor::backdrop {
+  background: rgba(43, 36, 27, 0.45);
+}
+
+.prompt-editor fieldset {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 16px;
+}
+
+.prompt-editor footer {
+  position: sticky;
+  bottom: 0;
+  background: var(--card);
+  border-top: 1px solid var(--line);
+  padding: 12px 16px max(12px, env(safe-area-inset-bottom));
+}
+
+.prompt-editor summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--pine);
+}
+
+.prompt-field > .stack {
+  margin-top: 10px;
+}
+
+.prompt-field textarea {
+  line-height: 1.45;
+}
+
+.prompt-field .row button {
+  font-size: 0.88rem;
+  padding: 8px 10px;
+}
+
+.prompt-preview {
+  margin-top: 10px;
+  white-space: pre-wrap;
+  line-height: 1.5;
+}
+
+.prompt-editor [role="alert"],
+.prompt-editor footer small {
+  display: block;
+  color: var(--vermillion-dark);
+}
+
+.prompt-field summary small {
+  display: block;
+  margin-top: 6px;
+  font-weight: normal;
+}
